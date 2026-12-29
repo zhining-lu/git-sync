@@ -80,28 +80,30 @@ func readJSON(r *http.Request, v any) error {
 // ---------------------------------------------------------------------------
 
 type repoView struct {
-	ID             string     `json:"id"`
-	Name           string     `json:"name"`
-	Enabled        bool       `json:"enabled"`
-	SourceURL      string     `json:"source_url"`
-	TargetURL      string     `json:"target_url"`
-	SourceHost     string     `json:"source_host"`
-	TargetHost     string     `json:"target_host"`
-	HasSourceToken bool       `json:"has_source_token"`
-	HasTargetToken bool       `json:"has_target_token"`
-	Include        []string   `json:"include"`
-	Exclude        []string   `json:"exclude"`
-	Policy         Policy     `json:"policy"`
-	Status         string     `json:"status"`
-	Conflicts      int        `json:"conflicts"`
-	OpenConflicts  []Conflict `json:"open_conflicts"`
-	RefCount       int        `json:"ref_count"`
-	Running        bool       `json:"running"`
-	Pending        bool       `json:"pending"`
-	Activity       string     `json:"activity"`
-	NextRetry      string     `json:"next_retry,omitempty"`
-	LastRun        *RunRecord `json:"last_run"`
-	LastSyncedAt   string     `json:"last_synced_at"`
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	Enabled         bool       `json:"enabled"`
+	SourceURL       string     `json:"source_url"`
+	TargetURL       string     `json:"target_url"`
+	SourceHost      string     `json:"source_host"`
+	TargetHost      string     `json:"target_host"`
+	HasSourceToken  bool       `json:"has_source_token"`
+	HasTargetToken  bool       `json:"has_target_token"`
+	SourceTokenFrom string     `json:"source_token_source"` // repo | default | ""
+	TargetTokenFrom string     `json:"target_token_source"` // repo | default | ""
+	Include         []string   `json:"include"`
+	Exclude         []string   `json:"exclude"`
+	Policy          Policy     `json:"policy"`
+	Status          string     `json:"status"`
+	Conflicts       int        `json:"conflicts"`
+	OpenConflicts   []Conflict `json:"open_conflicts"`
+	RefCount        int        `json:"ref_count"`
+	Running         bool       `json:"running"`
+	Pending         bool       `json:"pending"`
+	Activity        string     `json:"activity"`
+	NextRetry       string     `json:"next_retry,omitempty"`
+	LastRun         *RunRecord `json:"last_run"`
+	LastSyncedAt    string     `json:"last_synced_at"`
 }
 
 type refView struct {
@@ -138,20 +140,34 @@ func statusOf(v *repoView) string {
 }
 
 func (s *Server) buildView(repo *RepoConfig) repoView {
+	def := s.e.DefaultTokenFlags()
+	srcFrom, tgtFrom := "", ""
+	if repo.Source.Token != "" {
+		srcFrom = "repo"
+	} else if def.Source {
+		srcFrom = "default"
+	}
+	if repo.Target.Token != "" {
+		tgtFrom = "repo"
+	} else if def.Target {
+		tgtFrom = "default"
+	}
 	v := repoView{
-		ID:             repo.ID,
-		Name:           repo.Name,
-		Enabled:        repo.Enabled,
-		SourceURL:      scrubURL(repo.Source.URL),
-		TargetURL:      scrubURL(repo.Target.URL),
-		SourceHost:     hostOf(repo.Source.URL),
-		TargetHost:     hostOf(repo.Target.URL),
-		HasSourceToken: repo.Source.Token != "",
-		HasTargetToken: repo.Target.Token != "",
-		Include:        repo.Refs.Include,
-		Exclude:        repo.Refs.Exclude,
-		Policy:         repo.Policy,
-		OpenConflicts:  []Conflict{},
+		ID:              repo.ID,
+		Name:            repo.Name,
+		Enabled:         repo.Enabled,
+		SourceURL:       scrubURL(repo.Source.URL),
+		TargetURL:       scrubURL(repo.Target.URL),
+		SourceHost:      hostOf(repo.Source.URL),
+		TargetHost:      hostOf(repo.Target.URL),
+		HasSourceToken:  repo.Source.Token != "",
+		HasTargetToken:  repo.Target.Token != "",
+		SourceTokenFrom: srcFrom,
+		TargetTokenFrom: tgtFrom,
+		Include:         repo.Refs.Include,
+		Exclude:         repo.Refs.Exclude,
+		Policy:          repo.Policy,
+		OpenConflicts:   []Conflict{},
 	}
 	if v.Include == nil {
 		v.Include = []string{}
@@ -264,6 +280,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"retry_max":       retryMax,
 		"proxy":           s.e.EffectiveProxy(),
 		"git":             s.e.git,
+		"default_tokens":  s.e.DefaultTokenFlags(),
 	})
 }
 
@@ -347,25 +364,28 @@ func buildRepoFromInput(in repoInput, existing *RepoConfig) (*RepoConfig, error)
 	rc.Refs = RefsConfig{Include: cleanPatterns(in.Refs.Include), Exclude: cleanPatterns(in.Refs.Exclude)}
 	rc.Policy = in.Policy
 
-	applyToken := func(inTok string, clear bool, old string) (string, error) {
+	applyToken := func(inTok string, clear bool, old, label string) (string, error) {
 		if clear {
 			return "", nil
 		}
 		t := strings.TrimSpace(inTok)
-		if t != "" && t != "********" {
-			return EncryptToken(t)
+		if t == "" || t == "********" {
+			return old, nil
 		}
-		return old, nil
+		if err := validateToken(t); err != nil {
+			return "", fmt.Errorf("%s：%s", label, err.Error())
+		}
+		return EncryptToken(t)
 	}
 	var err error
 	oldSrc, oldTgt := "", ""
 	if existing != nil {
 		oldSrc, oldTgt = existing.Source.Token, existing.Target.Token
 	}
-	if rc.Source.Token, err = applyToken(in.Source.Token, in.Source.ClearToken, oldSrc); err != nil {
+	if rc.Source.Token, err = applyToken(in.Source.Token, in.Source.ClearToken, oldSrc, "源仓库令牌"); err != nil {
 		return nil, fmt.Errorf("保存源仓库令牌失败：%v", err)
 	}
-	if rc.Target.Token, err = applyToken(in.Target.Token, in.Target.ClearToken, oldTgt); err != nil {
+	if rc.Target.Token, err = applyToken(in.Target.Token, in.Target.ClearToken, oldTgt, "目标仓库令牌"); err != nil {
 		return nil, fmt.Errorf("保存目标仓库令牌失败：%v", err)
 	}
 	return rc, nil
@@ -527,14 +547,21 @@ func (s *Server) handleTest(w http.ResponseWriter, r *http.Request) {
 	if in.Kind == "source" || in.Kind == "src" {
 		side = "源仓库"
 	}
-	kind := providerKind(raw)
-	if kind == "" {
+	// 令牌优先级：本次填写的 > 该仓库已保存的 > 设置页里的默认令牌
+	usedDefault := false
+	if token == "" {
+		key := "target"
 		if side == "源仓库" {
-			kind = "github"
-		} else {
-			kind = "gitlab"
+			key = "source"
+		}
+		if t := s.e.DefaultToken(key); t != "" {
+			token = t
+			usedDefault = true
 		}
 	}
+	// 与同步走同一套规则：按地址识别 github / gitlab，认不出就按 oauth2 认证，
+	// 这样「测试连接」通过不代表真实推送时换了认证用户。
+	kind := providerKind(raw)
 	u := authURL(raw, token, kind)
 	rr := &runner{e: s.e, ctx: r.Context(), repoID: "test", tokens: []string{token}, logf: func(string, ...any) {}}
 	start := time.Now()
@@ -561,7 +588,10 @@ func (s *Server) handleTest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	msg := fmt.Sprintf("连接成功：%d 个分支，%d 个 tag（%.1fs）", heads, tags, time.Since(start).Seconds())
-	writeJSON(w, 200, map[string]any{"ok": true, "message": msg, "heads": heads, "tags": tags, "sample": sample})
+	if usedDefault {
+		msg += "，使用默认令牌"
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "message": msg, "heads": heads, "tags": tags, "sample": sample, "used_default_token": usedDefault})
 }
 
 func (s *Server) handlePause(w http.ResponseWriter, r *http.Request) {
@@ -583,6 +613,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"max_concurrent":  maxConc,
 		"retry_max":       retryMax,
 		"proxy":           s.e.ProxySettings(),
+		"default_tokens":  s.e.DefaultTokenFlags(),
 	})
 }
 

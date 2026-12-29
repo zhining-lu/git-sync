@@ -53,11 +53,19 @@ type RepoConfig struct {
 	excRe []*regexp.Regexp
 }
 
+// DefaultTokens 是设置页里配置的默认访问令牌：仓库自己没填令牌时自动使用。
+// 同样以 dpapi: 加密保存；源 / 目标分开，互不混用。
+type DefaultTokens struct {
+	Source string `yaml:"source,omitempty" json:"-"`
+	Target string `yaml:"target,omitempty" json:"-"`
+}
+
 type Config struct {
-	Server ServerConfig  `yaml:"server" json:"server"`
-	Sync   SyncConfig    `yaml:"sync" json:"sync"`
-	Proxy  ProxyConfig   `yaml:"proxy" json:"proxy"`
-	Repos  []*RepoConfig `yaml:"repos" json:"repos"`
+	Server        ServerConfig  `yaml:"server" json:"server"`
+	Sync          SyncConfig    `yaml:"sync" json:"sync"`
+	Proxy         ProxyConfig   `yaml:"proxy" json:"proxy"`
+	DefaultTokens DefaultTokens `yaml:"default_tokens,omitempty" json:"-"`
+	Repos         []*RepoConfig `yaml:"repos" json:"repos"`
 }
 
 func defaultConfig() *Config {
@@ -98,7 +106,7 @@ func saveConfig(path string, cfg *Config) error {
 		return err
 	}
 	head := "# git-sync 配置（管理界面会自动改写本文件，手工编辑前请先停掉程序）\n" +
-		"# source.token / target.token 以 dpapi: 开头，表示用 Windows DPAPI 加密保存的凭据\n"
+		"# token / default_tokens 以 dpapi: 开头，表示用 Windows DPAPI 加密保存的凭据\n"
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, append([]byte(head), body...), 0o600); err != nil {
 		return err
@@ -135,6 +143,8 @@ func (c *Config) normalize() {
 	if c.Proxy.Mode != "manual" {
 		c.Proxy.URL = ""
 	}
+	c.DefaultTokens.Source = strings.TrimSpace(c.DefaultTokens.Source)
+	c.DefaultTokens.Target = strings.TrimSpace(c.DefaultTokens.Target)
 	seen := map[string]bool{}
 	for i, r := range c.Repos {
 		if r == nil {

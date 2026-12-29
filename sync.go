@@ -287,12 +287,22 @@ func (e *Engine) DeleteRepo(id string) error {
 	return nil
 }
 
-// SettingsInput 是设置页提交的全部内容：对账节奏 + 网络代理。
+// DefaultTokensInput 是设置页提交的默认令牌。空字符串表示“保持原值”，
+// 要清空必须显式带 clear_*_token: true。
+type DefaultTokensInput struct {
+	Source      string `json:"source_token"`
+	Target      string `json:"target_token"`
+	ClearSource bool   `json:"clear_source_token"`
+	ClearTarget bool   `json:"clear_target_token"`
+}
+
+// SettingsInput 是设置页提交的全部内容：对账节奏 + 网络代理 + 默认令牌。
 type SettingsInput struct {
-	ReconcileEvery string      `json:"reconcile_every"`
-	MaxConcurrent  int         `json:"max_concurrent"`
-	RetryMax       int         `json:"retry_max"`
-	Proxy          ProxyConfig `json:"proxy"`
+	ReconcileEvery string              `json:"reconcile_every"`
+	MaxConcurrent  int                 `json:"max_concurrent"`
+	RetryMax       int                 `json:"retry_max"`
+	Proxy          ProxyConfig         `json:"proxy"`
+	Defaults       *DefaultTokensInput `json:"defaults"`
 }
 
 func (e *Engine) UpdateSettings(in SettingsInput) error {
@@ -326,16 +336,47 @@ func (e *Engine) UpdateSettings(in SettingsInput) error {
 		return errors.New("代理模式只能是 system（跟随系统）/ none（直连）/ manual（手动指定）")
 	}
 	e.mu.Lock()
+	newDef := e.cfg.DefaultTokens
+	if in.Defaults != nil {
+		applyDef := func(inTok string, clear bool, cur, label string) (string, error) {
+			if clear {
+				return "", nil
+			}
+			t := strings.TrimSpace(inTok)
+			if t == "" || t == "********" {
+				return cur, nil
+			}
+			if err := validateToken(t); err != nil {
+				return "", fmt.Errorf("%s：%s", label, err.Error())
+			}
+			enc, eerr := EncryptToken(t)
+			if eerr != nil {
+				return "", fmt.Errorf("加密%s失败：%v", label, eerr)
+			}
+			return enc, nil
+		}
+		var derr error
+		if newDef.Source, derr = applyDef(in.Defaults.Source, in.Defaults.ClearSource, newDef.Source, "默认源仓库令牌"); derr != nil {
+			e.mu.Unlock()
+			return derr
+		}
+		if newDef.Target, derr = applyDef(in.Defaults.Target, in.Defaults.ClearTarget, newDef.Target, "默认目标仓库令牌"); derr != nil {
+			e.mu.Unlock()
+			return derr
+		}
+	}
 	e.cfg.Sync.ReconcileEvery = every
 	e.cfg.Sync.MaxConcurrent = in.MaxConcurrent
 	e.cfg.Sync.RetryMax = in.RetryMax
 	e.cfg.Proxy = proxy
+	e.cfg.DefaultTokens = newDef
 	err = saveConfig(e.cfgPath, e.cfg)
 	e.mu.Unlock()
 	if err != nil {
 		return fmt.Errorf("保存配置失败: %w", err)
 	}
 	e.hub.Broadcast(map[string]any{"type": "overview"})
+	e.hub.Broadcast(map[string]any{"type": "settings"})
 	return nil
 }
 
@@ -720,11 +761,81 @@ func parseForEachRef(out string) map[string]string {
 	return refs
 }
 
-func (e *Engine) secretsOf(repo *RepoConfig) repoSecrets {
-	return repoSecrets{source: DecryptToken(repo.Source.Token), target: DecryptToken(repo.Target.Token)}
+// resolveEffectiveToken 决定一条 endpoint 最终使用哪个令牌：
+// 仓库自己填了（不管能不能解密）就只用它；没填才回落到默认令牌。
+// from 取值 repo / default / ""，用来在界面和日志里说明令牌来源。
+func resolveEffectiveToken(own, def string) (plain, from string) {
+	if strings.TrimSpace(own) != "" {
+		return DecryptToken(own), "repo"
+	}
+	if strings.TrimSpace(def) != "" {
+		if t := DecryptToken(def); t != "" {
+			return t, "default"
+		}
+	}
+	return "", ""
 }
 
-type repoSecrets struct{ source, target string }
+func (e *Engine) secretsOf(repo *RepoConfig) repoSecrets {
+	e.mu.RLock()
+	def := e.cfg.DefaultTokens
+	e.mu.RUnlock()
+	src, srcFrom := resolveEffectiveToken(repo.Source.Token, def.Source)
+	tgt, tgtFrom := resolveEffectiveToken(repo.Target.Token, def.Target)
+	return repoSecrets{
+		source:       src,
+		target:       tgt,
+		sourceFrom:   srcFrom,
+		targetFrom:   tgtFrom,
+		defSourceSet: strings.TrimSpace(def.Source) != "",
+		defTargetSet: strings.TrimSpace(def.Target) != "",
+	}
+}
+
+type repoSecrets struct {
+	source, target             string
+	sourceFrom, targetFrom     string
+	defSourceSet, defTargetSet bool
+}
+
+// DefaultToken 返回默认令牌明文（side 取 source / target），没有或解不开时返回空串。
+func (e *Engine) DefaultToken(side string) string {
+	e.mu.RLock()
+	def := e.cfg.DefaultTokens
+	e.mu.RUnlock()
+	if side == "source" {
+		return DecryptToken(def.Source)
+	}
+	return DecryptToken(def.Target)
+}
+
+// DefaultTokenFlags 只暴露“有没有设置”，不泄露内容。
+func (e *Engine) DefaultTokenFlags() DefaultTokenFlags {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return DefaultTokenFlags{
+		Source: strings.TrimSpace(e.cfg.DefaultTokens.Source) != "",
+		Target: strings.TrimSpace(e.cfg.DefaultTokens.Target) != "",
+	}
+}
+
+type DefaultTokenFlags struct {
+	Source bool `json:"source"`
+	Target bool `json:"target"`
+}
+
+// validateToken 拦住从网页复制时常见的空白字符；token 本身不允许含空白。
+func validateToken(t string) error {
+	if len(t) > 4096 {
+		return errors.New("令牌过长")
+	}
+	for _, r := range t {
+		if r <= ' ' || r == 0x7f {
+			return errors.New("令牌里不能包含空格或换行")
+		}
+	}
+	return nil
+}
 
 func skipCIFor(repo *RepoConfig, tgtURL string) bool {
 	switch repo.Policy.SkipCI {
@@ -853,9 +964,13 @@ func (e *Engine) SyncNow(ctx context.Context, repoID, trigger string) *RunRecord
 	}
 	if repo.Source.Token != "" && sec.source == "" {
 		e.logf(repoID, "警告：源仓库令牌无法解密（可能更换了运行账户），请重新填写")
+	} else if repo.Source.Token == "" && sec.defSourceSet && sec.source == "" {
+		e.logf(repoID, "警告：默认源令牌无法解密（可能更换了运行账户），请到「设置 → 默认访问令牌」重新填写")
 	}
 	if repo.Target.Token != "" && sec.target == "" {
 		e.logf(repoID, "警告：目标仓库令牌无法解密（可能更换了运行账户），请重新填写")
+	} else if repo.Target.Token == "" && sec.defTargetSet && sec.target == "" {
+		e.logf(repoID, "警告：默认目标令牌无法解密（可能更换了运行账户），请到「设置 → 默认访问令牌」重新填写")
 	}
 
 	srcURL, tgtURL := strings.TrimSpace(repo.Source.URL), strings.TrimSpace(repo.Target.URL)
@@ -866,8 +981,18 @@ func (e *Engine) SyncNow(ctx context.Context, repoID, trigger string) *RunRecord
 	r := &runner{e: e, ctx: ctx, repoID: repoID, tokens: tokens, logf: func(f string, a ...any) { e.logf(repoID, f, a...) }}
 	e.logf(repoID, "开始同步（%s）", triggerLabel(trigger))
 	e.logf(repoID, "网络：%s", e.EffectiveProxy().Desc())
+	if sec.sourceFrom == "default" || sec.targetFrom == "default" {
+		parts := []string{}
+		if sec.sourceFrom == "default" {
+			parts = append(parts, "源仓库用默认令牌")
+		}
+		if sec.targetFrom == "default" {
+			parts = append(parts, "目标仓库用默认令牌")
+		}
+		e.logf(repoID, "令牌：%s", strings.Join(parts, "，"))
+	}
 	if low := strings.ToLower(tgtURL); sec.target == "" && (strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://")) {
-		e.logf(repoID, "提示：目标仓库未填写访问令牌；如果目标不允许匿名推送，会在推送时因认证失败（编辑 → 目标仓库令牌）")
+		e.logf(repoID, "提示：目标仓库未填写访问令牌，也没有设置默认令牌；如果目标不允许匿名推送，会在推送时因认证失败（编辑 → 目标仓库令牌，或到「设置 → 默认访问令牌」配置）")
 	}
 
 	// 1) 本地镜像：首次初始化，之后只做增量 fetch

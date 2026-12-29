@@ -11,6 +11,7 @@
 - 源端 force push（重写历史）可跟随或拒绝；同名 tag 变更保护；删除传播；GitLab 自动跳过 CI
 - 定时对账（默认 60 秒）+ 失败退避重试；界面实时日志（SSE）
 - 网络代理：默认跟随 Windows 系统代理，也可手动指定或直连；环境变量里的代理优先
+- 默认访问令牌：默认源令牌和默认目标令牌在设置页各填一次，仓库里没填令牌时自动沿用，不用每个仓库重复填
 - 随包 MinGit（`dist\git`），不依赖机器上装没装 Git；令牌用 Windows DPAPI 加密后写盘
 - 重复双击会唤起已有实例并打开浏览器，不会起两个进程
 
@@ -36,6 +37,8 @@ dist\
 | GitHub 源 | 公开仓库可不填；私有仓库用 PAT（`repo` 只读）或 fine-grained token（Contents: Read-only） |
 | GitLab 目标 | Project Access Token 或 PAT，角色 Maintainer，scope `write_repository`（`glpat-…`） |
 
+如果多个仓库共用同一个令牌，到「设置 → 默认访问令牌」里填一次即可：仓库的「访问令牌」留空时会自动用默认令牌；仓库单独填了令牌的，用自己的（覆盖默认）。之后修改默认令牌，所有使用默认令牌的仓库在下一次同步立即生效，不用逐个编辑。详见下面「默认访问令牌」。
+
 > GitLab 保护分支默认禁止 force push。如果源端会重写历史且策略选「跟随源端」，需要在 GitLab 项目设置里允许该机器人账号 force push。
 
 ## 策略说明
@@ -57,6 +60,29 @@ dist\
 - 首次同步（没有基线）且目标已有不同内容 → 冲突，可在界面上选「以源覆盖」
 
 同一仓库永远串行同步；整批变更一次 `--atomic` 推送，要么全成功要么全不动，下一轮自动重试。
+
+## 默认访问令牌
+
+在「设置 → 默认访问令牌」里可以保存**默认源仓库令牌（GitHub）**和**默认目标仓库令牌（GitLab）**，两者互相独立。
+
+| 场景 | 实际使用的令牌 |
+|---|---|
+| 仓库填了自己的令牌 | 仓库自己的令牌（优先于默认令牌） |
+| 仓库「访问令牌」留空，且设置了默认令牌 | 该侧的默认令牌 |
+| 两者都没有 | 匿名访问（仅公开仓库 / 免密仓库可用） |
+
+- 优先级：`仓库令牌 > 默认令牌 > 匿名`。源仓库只看默认源令牌，目标仓库只看默认目标令牌，不会串用。
+- 只对 `http://`、`https://` 地址生效；`ssh://`、`git@host:path` 不使用令牌。
+- 仓库详情页的「同步设置」会显示源/目标令牌是「已设置（本仓库专属）」还是「默认令牌」还是「未设置」；同步日志里也会打印 `令牌：源仓库用默认令牌，目标仓库用默认令牌`。
+- 「测试连接」同样按这个优先级取令牌：输入框留空 → 用编辑中仓库已保存的令牌 → 再用默认令牌；用默认令牌时结果里会注明「使用默认令牌」。
+- 修改默认令牌后，对所有使用默认令牌的仓库在**下一次同步**（或点「立即同步」）时生效，不用重启也不用逐个改仓库。
+- 默认令牌同样以 `dpapi:` 加密后保存在 `config.yaml` 的 `default_tokens.source` / `default_tokens.target`，界面和接口只返回「是否已设置」，不回显内容。要清空需显式勾选「清除默认…令牌」，输入框留空表示保持原值。
+
+```yaml
+default_tokens:
+  source: dpapi:...   # 默认 GitHub 源令牌
+  target: dpapi:...   # 默认 GitLab 目标令牌
+```
 
 ## 网络代理
 
@@ -106,7 +132,7 @@ gitsync.exe version
   mirrors\<id>.git     本地裸镜像（增量 fetch 用）
 ```
 
-令牌在 `config.yaml` 里以 `dpapi:` 开头保存，只有当前 Windows 用户能解开；换用户运行需要重新填写。
+令牌在 `config.yaml` 里以 `dpapi:` 开头保存（仓库自己的令牌和默认令牌都是），只有当前 Windows 用户能解开；换用户运行需要重新填写。
 
 ## 从源码构建
 
@@ -121,7 +147,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 
 ```
 go mod tidy
-go build -trimpath -ldflags "-s -w -X main.version=0.2.1" -o dist/gitsync.exe .
+go build -trimpath -ldflags "-s -w -X main.version=0.3.0" -o dist/gitsync.exe .
 ```
 
 代码结构：
@@ -142,7 +168,7 @@ go build -trimpath -ldflags "-s -w -X main.version=0.2.1" -o dist/gitsync.exe .
 
 | 报错里出现 | 原因 | 处理 |
 |---|---|---|
-| `could not read Username for ... terminal prompts disabled` | 仓库需要认证但没填令牌（读取是公开的、只有推送要登录时也长这样） | 点「编辑」，在「目标仓库 → 访问令牌」填 `glpat-…`（scope 含 `write_repository`）；私有 GitHub 源则填源令牌 |
+| `could not read Username for ... terminal prompts disabled` | 仓库需要认证但没填令牌（读取是公开的、只有推送要登录时也长这样） | 点「编辑」，在「目标仓库 → 访问令牌」填 `glpat-…`（scope 含 `write_repository`）；私有 GitHub 源则填源令牌。多个仓库共用令牌时到「设置 → 默认访问令牌」填一次，仓库里留空即可 |
 | `HTTP Basic: Access denied` / `Authentication failed` | 令牌错、已过期或无权访问该仓库 | 重新生成令牌，在「编辑」里更新后点「立即同步」 |
 | `not allowed to push ... protected branches` / `pre-receive hook declined` | 保护分支不允许该账号推送或 force push | GitLab「项目 → 设置 → 仓库 → 保护分支」 |
 | `returned error: 403` | 令牌缺 `write_repository`，或账号角色不够 | 用 Maintainer 角色的 Project Access Token，或 PAT 勾选 `write_repository` |

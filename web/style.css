@@ -154,6 +154,7 @@ label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px
 
 .card-body { padding: 14px 16px; }
 .mt16 { margin-top: 16px; }
+.mt8 { margin-top: 8px; }
 .proxy-now { font-size: 12px; color: var(--text); background: var(--soft); border-radius: 8px; padding: 8px 12px; margin-top: 2px; }
 .conflict-item { padding: 12px 16px; border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .conflict-item:first-of-type { border-top: 0; }

@@ -10,6 +10,7 @@ const state = {
   route: { name: 'list' },
   logs: [],
   form: null,
+  formDefaults: { src: false, tgt: false },
   settings: null,
 };
 
@@ -236,6 +237,16 @@ function kv(label, valueHtml) {
   return '<dt>' + esc(label) + '</dt><dd>' + valueHtml + '</dd>';
 }
 
+function tokenFromHtml(from) {
+  if (from === 'default') {
+    return '<span class="chip syncing">默认令牌</span> <span class="muted">本仓库未单独设置，使用设置页的默认令牌</span>';
+  }
+  if (from === 'repo') {
+    return '<span class="chip ok">已设置</span> <span class="muted">本仓库专属令牌，优先于默认令牌</span>';
+  }
+  return '<span class="chip idle">未设置</span> <span class="muted">公开仓库可留空；需要认证时到「编辑」或「设置 → 默认访问令牌」填写</span>';
+}
+
 function logLinesHtml(lines) {
   if (!lines || !lines.length) return '<span class="log-empty">暂时没有日志。点击「立即同步」查看过程。</span>';
   return lines.map((l) => '<div class="log-line' + (/失败|! /.test(l) ? ' err' : '') + '">' + esc(l) + '</div>').join('');
@@ -276,6 +287,8 @@ function renderDetail() {
     + kv('同名 tag 变更', esc((POLICY_TEXT.rewrite_tag || {})[p.rewrite_tag] || p.rewrite_tag))
     + kv('删除传播', p.propagate_delete ? '开启（只删除由本工具推送过的 ref）' : '关闭（源端删除不影响目标）')
     + kv('CI 跳过', esc((POLICY_TEXT.skip_ci || {})[p.skip_ci] || p.skip_ci))
+    + kv('源令牌', tokenFromHtml(d.source_token_source || ''))
+    + kv('目标令牌', tokenFromHtml(d.target_token_source || ''))
     + kv('镜像目录', '<span class="mono">' + esc(d.mirror_dir) + '</span>')
     + '</dl></div>';
   html += '<div class="card"><div class="card-title">实时日志<span class="sub">' + (d.running ? '同步中 …' : '最近一次运行') + '</span></div>'
@@ -366,7 +379,14 @@ function appendLog(line) {
 /* ------------------------------------------------------------------ */
 
 async function loadForm(id) {
-  try { state.overview = await api('GET', '/api/overview'); } catch (e) { /* ignore */ }
+  try {
+    const [ov, st] = await Promise.all([api('GET', '/api/overview'), api('GET', '/api/settings')]);
+    state.overview = ov;
+    const dt = st.default_tokens || {};
+    state.formDefaults = { src: !!dt.source, tgt: !!dt.target };
+  } catch (e) {
+    state.formDefaults = { src: false, tgt: false };
+  }
   if (id) {
     const d = await api('GET', '/api/repos/' + encodeURIComponent(id));
     const p = Object.assign({ on_conflict: 'alarm', propagate_delete: true, rewrite_tag: 'alarm', force_push: 'follow', skip_ci: 'auto' }, d.policy || {});
@@ -398,12 +418,19 @@ function sel(name, value, options) {
     '<option value="' + esc(o[0]) + '"' + (o[0] === value ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>';
 }
 
-function endpointCard(prefix, title, sub, urlPh, tokenPh, hasToken) {
+function endpointCard(prefix, title, sub, urlPh, tokenPh, hasToken, hasDefault, defLabel) {
   const ep = prefix === 'src' ? state.form.source : state.form.target;
+  const ph = hasToken ? '已保存，留空则不修改' : (hasDefault ? '留空则使用默认令牌（已在设置页配置）' : tokenPh);
+  let hint = '';
+  if (hasToken) {
+    hint = '<div class="hint">本仓库使用自己的令牌，优先于设置页的默认令牌</div>';
+  } else if (hasDefault) {
+    hint = '<div class="hint">已配置默认' + esc(defLabel) + '，这里留空即可；填写后将用本仓库专属令牌覆盖默认值</div>';
+  }
   return '<div class="card"><div class="card-title">' + title + '<span class="sub">' + sub + '</span></div><div class="card-body">'
     + '<div class="field"><label>仓库地址</label><input type="text" name="' + prefix + '_url" value="' + esc(ep.url || '') + '" placeholder="' + esc(urlPh) + '" spellcheck="false"></div>'
-    + '<div class="field"><label>访问令牌（Token）</label><input type="password" name="' + prefix + '_token" value="" autocomplete="new-password" placeholder="' + esc(hasToken ? '已保存，留空则不修改' : tokenPh) + '"></div>'
-    + (hasToken ? '<label class="check"><input type="checkbox" name="' + prefix + '_clear"> 清除已保存的令牌</label>' : '')
+    + '<div class="field"><label>访问令牌（Token）</label><input type="password" name="' + prefix + '_token" value="" autocomplete="new-password" placeholder="' + esc(ph) + '">' + hint + '</div>'
+    + (hasToken ? '<label class="check"><input type="checkbox" name="' + prefix + '_clear"> 清除本仓库已保存的令牌' + (hasDefault ? '（清除后改用默认令牌）' : '') + '</label>' : '')
     + '<div class="test-row"><button class="btn btn-sm" type="button" data-test="' + prefix + '">测试连接</button><span class="test-result" id="test-' + prefix + '"></span></div>'
     + '</div></div>';
 }
@@ -420,8 +447,9 @@ function renderForm() {
     + '<div class="field"><label>仓库名称</label><input type="text" name="name" value="' + esc(f.name) + '" placeholder="例如 acme/web-portal（留空则从地址自动推断）"></div>'
     + '<label class="check"><input type="checkbox" name="enabled"' + (f.enabled ? ' checked' : '') + '> 启用定时对账</label>'
     + '</div></div>';
-  html += endpointCard('src', '源仓库（GitHub）', '只读拉取', 'https://github.com/owner/repo.git', '公开仓库可留空；私有仓库填 ghp_… 或 github_pat_…', f.has_src);
-  html += endpointCard('tgt', '目标仓库（GitLab）', '写入推送', 'https://gitlab.example.com/group/repo.git', '需 write_repository 权限（glpat-… 或项目访问令牌）；自建/私有 GitLab 必填', f.has_tgt);
+  const fd = state.formDefaults || { src: false, tgt: false };
+  html += endpointCard('src', '源仓库（GitHub）', '只读拉取', 'https://github.com/owner/repo.git', '公开仓库可留空；私有仓库填 ghp_… 或 github_pat_…', f.has_src, fd.src, '源仓库令牌');
+  html += endpointCard('tgt', '目标仓库（GitLab）', '写入推送', 'https://gitlab.example.com/group/repo.git', '需 write_repository 权限（glpat-… 或项目访问令牌）；自建/私有 GitLab 必填', f.has_tgt, fd.tgt, '目标仓库令牌');
   html += '<div class="card"><div class="card-title">同步范围与策略</div><div class="card-body">'
     + '<div class="form-grid">'
     + '<div class="field"><label>包含的 ref（每行一条，支持 * 通配）</label><textarea name="include" rows="4" spellcheck="false">' + esc(f.include) + '</textarea><div class="hint">* 会跨过 / 匹配，所以 refs/heads/* 也覆盖 release/1.0 这类分支</div></div>'
@@ -525,14 +553,30 @@ function renderSettings() {
   const git = ov.git || {};
   const px = ov.proxy || {};
   const pc = s.proxy || { mode: 'system', url: '' };
+  const dt = s.default_tokens || {};
   const gitSrc = git.source === 'bundled' ? '（随包 MinGit）' : git.source === 'system' ? '（系统 Git）' : '';
-  let html = '<div class="detail-head"><div><h1>设置</h1><div class="sub">对账节奏、网络代理与运行环境</div></div></div>';
+  let html = '<div class="detail-head"><div><h1>设置</h1><div class="sub">对账节奏、默认令牌、网络代理与运行环境</div></div></div>';
   html += '<form id="settings-form">';
   html += '<div class="card"><div class="card-title">同步节奏</div><div class="card-body"><div class="form-grid">'
     + '<div class="field"><label>定时对账间隔</label><input type="text" name="reconcile_every" value="' + esc(s.reconcile_every || '') + '" placeholder="60s"><div class="hint">支持 30s、5m、1h；改完下一次计时生效</div></div>'
     + '<div class="field"><label>全局最大并发同步数</label><input type="number" name="max_concurrent" min="1" max="16" value="' + esc(s.max_concurrent != null ? s.max_concurrent : 2) + '"><div class="hint">同一仓库永远串行，这里是不同仓库之间的并行度</div></div>'
     + '<div class="field"><label>失败自动重试次数</label><input type="number" name="retry_max" min="0" max="10" value="' + esc(s.retry_max != null ? s.retry_max : 2) + '"><div class="hint">按 5s、10s、20s… 退避重试，用完后等下一轮对账</div></div>'
     + '</div></div></div>';
+  html += '<div class="card mt16"><div class="card-title">默认访问令牌<span class="sub">仓库自己没填令牌时自动使用</span></div><div class="card-body">'
+    + '<div class="form-grid">'
+    + '<div class="field"><label>默认源仓库令牌（GitHub）</label>'
+    + '<input type="password" name="def_src_token" value="" autocomplete="new-password" placeholder="' + esc(dt.source ? '已保存（加密），留空则不修改' : '公开仓库可留空；私有仓库填 ghp_… 或 github_pat_…') + '">'
+    + '<div class="hint">当前：' + (dt.source ? '<strong>已设置</strong>（DPAPI 加密保存）' : '未设置') + '。源仓库的「访问令牌」留空时，拉取就用这个令牌。</div>'
+    + (dt.source ? '<label class="check mt8"><input type="checkbox" name="def_src_clear"> 清除默认源仓库令牌</label>' : '')
+    + '</div>'
+    + '<div class="field"><label>默认目标仓库令牌（GitLab）</label>'
+    + '<input type="password" name="def_tgt_token" value="" autocomplete="new-password" placeholder="' + esc(dt.target ? '已保存（加密），留空则不修改' : '需 write_repository 权限，填 glpat-… 或项目访问令牌') + '">'
+    + '<div class="hint">当前：' + (dt.target ? '<strong>已设置</strong>（DPAPI 加密保存）' : '未设置') + '。目标仓库的「访问令牌」留空时，读取与推送都用这个令牌。</div>'
+    + (dt.target ? '<label class="check mt8"><input type="checkbox" name="def_tgt_clear"> 清除默认目标仓库令牌</label>' : '')
+    + '</div>'
+    + '</div>'
+    + '<div class="proxy-now">仓库单独填写的令牌优先于默认令牌；修改默认令牌后，对所有使用默认令牌的仓库在下一次同步立即生效，不用逐个编辑。仅对 http(s) 地址生效。</div>'
+    + '</div></div>';
   html += '<div class="card mt16"><div class="card-title">网络代理<span class="sub">拉取 GitHub、推送 GitLab 时生效</span></div><div class="card-body">'
     + '<div class="form-grid">'
     + '<div class="field"><label>代理模式</label>' + sel('proxy_mode', pc.mode || 'system', [['system', '跟随系统代理（推荐）'], ['none', '不使用代理（直连）'], ['manual', '手动指定']])
@@ -562,6 +606,12 @@ async function saveSettings(form) {
       max_concurrent: parseInt(fd.get('max_concurrent'), 10) || 1,
       retry_max: isNaN(retry) ? 0 : retry,
       proxy: { mode: String(fd.get('proxy_mode') || 'system'), url: String(fd.get('proxy_url') || '').trim() },
+      defaults: {
+        source_token: String(fd.get('def_src_token') || '').trim(),
+        target_token: String(fd.get('def_tgt_token') || '').trim(),
+        clear_source_token: fd.get('def_src_clear') === 'on',
+        clear_target_token: fd.get('def_tgt_clear') === 'on',
+      },
     });
     toast('设置已保存');
     await loadSettings();
