@@ -259,6 +259,14 @@ function renderDetail() {
     + '<button class="btn btn-danger" type="button" data-delete="' + esc(d.id) + '">删除</button>'
     + '</div></div>';
 
+  const lastRun = d.last_run;
+  if (lastRun && lastRun.status === 'failed' && !d.running) {
+    html += '<div class="fail-box"><div class="fail-body"><div class="fail-title">最近一次同步失败</div>'
+      + '<div class="fail-text">' + esc(lastRun.error || '未知错误') + '</div></div>'
+      + '<div class="conflict-actions"><a class="btn btn-sm" href="#/edit/' + encodeURIComponent(d.id) + '">编辑仓库</a>'
+      + '<button class="btn btn-sm" type="button" data-sync="' + esc(d.id) + '">重试</button></div></div>';
+  }
+
   html += '<div class="detail-grid">';
   html += '<div class="card"><div class="card-title">同步设置</div><dl class="kv">'
     + kv('同步范围', (d.include || []).map(esc).join('<br>') || '—')
@@ -413,7 +421,7 @@ function renderForm() {
     + '<label class="check"><input type="checkbox" name="enabled"' + (f.enabled ? ' checked' : '') + '> 启用定时对账</label>'
     + '</div></div>';
   html += endpointCard('src', '源仓库（GitHub）', '只读拉取', 'https://github.com/owner/repo.git', '公开仓库可留空；私有仓库填 ghp_… 或 github_pat_…', f.has_src);
-  html += endpointCard('tgt', '目标仓库（GitLab）', '写入推送', 'https://gitlab.example.com/group/repo.git', '需要 write_repository 权限，填 glpat-… 或项目访问令牌', f.has_tgt);
+  html += endpointCard('tgt', '目标仓库（GitLab）', '写入推送', 'https://gitlab.example.com/group/repo.git', '需 write_repository 权限（glpat-… 或项目访问令牌）；自建/私有 GitLab 必填', f.has_tgt);
   html += '<div class="card"><div class="card-title">同步范围与策略</div><div class="card-body">'
     + '<div class="form-grid">'
     + '<div class="field"><label>包含的 ref（每行一条，支持 * 通配）</label><textarea name="include" rows="4" spellcheck="false">' + esc(f.include) + '</textarea><div class="hint">* 会跨过 / 匹配，所以 refs/heads/* 也覆盖 release/1.0 这类分支</div></div>'

@@ -675,10 +675,10 @@ func tailErr(stderr string) string {
 	return "：" + strings.Join(lines, " | ")
 }
 
-func (r *runner) lsRemote(url, label string) (map[string]string, error) {
+func (r *runner) lsRemote(url, label, side string) (map[string]string, error) {
 	out, se, err := r.git("", label, 2*time.Minute, "ls-remote", "--heads", "--tags", url)
 	if err != nil {
-		return nil, errors.New(gitErrText(se, err))
+		return nil, errors.New(withHint(gitErrText(se, err), errorHint(se, side)))
 	}
 	refs := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
@@ -809,7 +809,7 @@ func (e *Engine) fetchMirror(mirror, srcURL, srcAuth string, r *runner) error {
 	// 无论成败都把 token 从镜像配置里抹掉，避免落盘
 	_, _, _ = r.git(mirror, "", 30*time.Second, "remote", "set-url", "origin", srcURL)
 	if err != nil {
-		return fmt.Errorf("拉取源仓库失败：%s", gitErrText(se, err))
+		return fmt.Errorf("拉取源仓库失败：%s", withHint(gitErrText(se, err), errorHint(se, "源仓库")))
 	}
 	return nil
 }
@@ -866,6 +866,9 @@ func (e *Engine) SyncNow(ctx context.Context, repoID, trigger string) *RunRecord
 	r := &runner{e: e, ctx: ctx, repoID: repoID, tokens: tokens, logf: func(f string, a ...any) { e.logf(repoID, f, a...) }}
 	e.logf(repoID, "开始同步（%s）", triggerLabel(trigger))
 	e.logf(repoID, "网络：%s", e.EffectiveProxy().Desc())
+	if low := strings.ToLower(tgtURL); sec.target == "" && (strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://")) {
+		e.logf(repoID, "提示：目标仓库未填写访问令牌；如果目标不允许匿名推送，会在推送时因认证失败（编辑 → 目标仓库令牌）")
+	}
 
 	// 1) 本地镜像：首次初始化，之后只做增量 fetch
 	if _, err := os.Stat(mirror); err != nil {
@@ -891,7 +894,7 @@ func (e *Engine) SyncNow(ctx context.Context, repoID, trigger string) *RunRecord
 	e.logf(repoID, "源仓库符合规则的 ref：%d 个", len(filtered))
 
 	// 3) 目标端 ref
-	tgtRefs, err := r.lsRemote(tgtAuth, "读取目标仓库 ref")
+	tgtRefs, err := r.lsRemote(tgtAuth, "读取目标仓库 ref", "目标仓库")
 	if err != nil {
 		return fail("读取目标仓库失败：" + err.Error())
 	}
@@ -1050,7 +1053,7 @@ func (e *Engine) SyncNow(ctx context.Context, repoID, trigger string) *RunRecord
 			// 推送失败：基线不动，但把已识别的冲突先落盘，界面可见
 			_ = e.store.ApplyState(repoID, nil, nil, saveConfs, diffConfKeys(delConfSet, saveConfs))
 			run.Conflicts = len(saveConfs)
-			return fail("推送失败：" + gitErrText(se, perr))
+			return fail("推送失败：" + withHint(gitErrText(se, perr), errorHint(se, "目标仓库")))
 		}
 	}
 

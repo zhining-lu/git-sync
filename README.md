@@ -121,7 +121,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 
 ```
 go mod tidy
-go build -trimpath -ldflags "-s -w -X main.version=0.2.0" -o dist/gitsync.exe .
+go build -trimpath -ldflags "-s -w -X main.version=0.2.1" -o dist/gitsync.exe .
 ```
 
 代码结构：
@@ -137,6 +137,17 @@ go build -trimpath -ldflags "-s -w -X main.version=0.2.0" -o dist/gitsync.exe .
 | `server.go` | HTTP API、SSE、内嵌静态页 |
 | `dpapi.go` | 令牌加密解密 |
 | `web\` | 管理界面（原生 HTML/CSS/JS，编进 exe） |
+
+## 常见报错
+
+| 报错里出现 | 原因 | 处理 |
+|---|---|---|
+| `could not read Username for ... terminal prompts disabled` | 仓库需要认证但没填令牌（读取是公开的、只有推送要登录时也长这样） | 点「编辑」，在「目标仓库 → 访问令牌」填 `glpat-…`（scope 含 `write_repository`）；私有 GitHub 源则填源令牌 |
+| `HTTP Basic: Access denied` / `Authentication failed` | 令牌错、已过期或无权访问该仓库 | 重新生成令牌，在「编辑」里更新后点「立即同步」 |
+| `not allowed to push ... protected branches` / `pre-receive hook declined` | 保护分支不允许该账号推送或 force push | GitLab「项目 → 设置 → 仓库 → 保护分支」 |
+| `returned error: 403` | 令牌缺 `write_repository`，或账号角色不够 | 用 Maintainer 角色的 Project Access Token，或 PAT 勾选 `write_repository` |
+| `returned error: 404` / `Repository not found` | 地址不对，或令牌账号看不到该项目 | 检查地址与账号权限 |
+| `Failed to connect` / `Could not resolve host` | 网络或代理不通 | 检查网络，或到「设置 → 网络代理」切换模式，再点「测试连接」 |
 
 ## 已知边界
 

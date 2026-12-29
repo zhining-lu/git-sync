@@ -523,9 +523,13 @@ func (s *Server) handleTest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	raw := strings.TrimSpace(in.URL)
+	side := "目标仓库"
+	if in.Kind == "source" || in.Kind == "src" {
+		side = "源仓库"
+	}
 	kind := providerKind(raw)
 	if kind == "" {
-		if in.Kind == "source" {
+		if side == "源仓库" {
 			kind = "github"
 		} else {
 			kind = "gitlab"
@@ -534,7 +538,7 @@ func (s *Server) handleTest(w http.ResponseWriter, r *http.Request) {
 	u := authURL(raw, token, kind)
 	rr := &runner{e: s.e, ctx: r.Context(), repoID: "test", tokens: []string{token}, logf: func(string, ...any) {}}
 	start := time.Now()
-	refs, err := rr.lsRemote(u, "")
+	refs, err := rr.lsRemote(u, "", side)
 	if err != nil {
 		writeJSON(w, 200, map[string]any{"ok": false, "message": "连接失败：" + err.Error()})
 		return

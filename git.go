@@ -120,6 +120,47 @@ func scrubURL(raw string) string {
 	return reURLCreds.ReplaceAllString(strings.TrimSpace(raw), "$1***@")
 }
 
+// errorHint 把 git 常见的英文报错翻译成可操作的中文提示；认不出来返回空串。
+func errorHint(stderr, side string) string {
+	s := strings.ToLower(stderr)
+	switch {
+	case strings.Contains(s, "could not read username") ||
+		strings.Contains(s, "could not read password") ||
+		strings.Contains(s, "terminal prompts disabled"):
+		if side == "目标仓库" {
+			return "目标仓库需要用户名密码但没填令牌：点「编辑」，在「目标仓库 → 访问令牌」填入有 write_repository 权限的令牌（GitLab 个人设置 → Access Tokens 里生成 glpat-…，或项目的 Access Token），保存后点「立即同步」"
+		}
+		return "源仓库需要认证但没填令牌：点「编辑」，在「源仓库 → 访问令牌」填入可读该仓库的令牌（GitHub 的 ghp_… 或 fine-grained token，Contents: Read-only）"
+	case strings.Contains(s, "authentication failed") ||
+		strings.Contains(s, "access denied") ||
+		strings.Contains(s, "invalid username or password") ||
+		strings.Contains(s, "http basic:") ||
+		strings.Contains(s, "returned error: 401"):
+		return side + "认证失败：令牌无效、已过期或没有该仓库权限，请重新生成后到「编辑」里更新"
+	case strings.Contains(s, "protected branch") ||
+		strings.Contains(s, "not allowed to push") ||
+		strings.Contains(s, "pre-receive hook declined"):
+		return "推送被拒绝：多见于保护分支或令牌权限不足。到 GitLab「项目 → 设置 → 仓库 → 保护分支」允许该令牌账号推送（源端重写历史时还需允许 force push）"
+	case strings.Contains(s, "returned error: 403") || strings.Contains(s, "forbidden") || strings.Contains(s, "insufficient_scope"):
+		return "权限不足（403）：目标令牌需要 write_repository 权限，且对应账号在项目里至少是 Maintainer"
+	case strings.Contains(s, "repository not found") || strings.Contains(s, "project not found") || strings.Contains(s, "returned error: 404"):
+		return "仓库不存在或令牌无权访问（404）：检查地址拼写，以及令牌对应账号能否访问该项目"
+	case strings.Contains(s, "could not resolve host") || strings.Contains(s, "failed to connect") ||
+		strings.Contains(s, "connection timed out") || strings.Contains(s, "connection refused") ||
+		strings.Contains(s, "unable to access"):
+		return "连不上" + side + "：检查地址、网络，以及「设置 → 网络代理」是否可用"
+	}
+	return ""
+}
+
+// withHint 把原始报错和中文提示拼成一句可读的话。
+func withHint(msg, hint string) string {
+	if hint == "" || strings.Contains(msg, hint) {
+		return msg
+	}
+	return msg + "；" + hint
+}
+
 // gitErrText 把 stderr 压缩成一行可读的错误描述。
 func gitErrText(stderr string, err error) string {
 	msg := strings.TrimSpace(stderr)
