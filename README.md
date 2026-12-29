@@ -1,0 +1,118 @@
+# git-sync
+
+把 GitHub 的新 commit 同步到 GitLab 的 Windows 小工具：**一个 exe、内嵌管理界面、自带 MinGit、双击即用**。
+
+同步的本质是「带冲突检测的 ref 搬运」：只移动分支和标签，不重写 commit，所以 GitLab 上的 SHA 与 GitHub 完全一致。
+
+## 特性
+
+- 三方基线比对（源端 / 目标端 / 上次同步值），目标被本地改动时标记冲突，不盲目覆盖
+- 冲突在界面上就地处理：跳过 / 以源覆盖 / 重新检测
+- 源端 force push（重写历史）可跟随或拒绝；同名 tag 变更保护；删除传播；GitLab 自动跳过 CI
+- 定时对账（默认 60 秒）+ 失败退避重试；界面实时日志（SSE）
+- 随包 MinGit（`dist\git`），不依赖机器上装没装 Git；令牌用 Windows DPAPI 加密后写盘
+- 重复双击会唤起已有实例并打开浏览器，不会起两个进程
+
+## 开始使用
+
+```
+dist\
+  gitsync.exe   双击运行，自动打开 http://127.0.0.1:8899
+  git\          随包 MinGit（可删掉，程序会回退到系统 PATH 里的 git）
+```
+
+1. 双击 `dist\gitsync.exe`，浏览器自动打开管理界面。
+2. 点「添加仓库」，填：
+   - 源仓库：`https://github.com/<owner>/<repo>.git`
+   - 目标仓库：`https://gitlab.example.com/<group>/<repo>.git`（目标项目需先建好空仓库）
+3. 两边都可以点「测试连接」确认地址和令牌没问题（执行一次 `git ls-remote`）。
+4. 保存后立刻开始首次同步，之后按设置的间隔定时对账。
+
+令牌怎么填：
+
+| 位置 | 需要什么 |
+|---|---|
+| GitHub 源 | 公开仓库可不填；私有仓库用 PAT（`repo` 只读）或 fine-grained token（Contents: Read-only） |
+| GitLab 目标 | Project Access Token 或 PAT，角色 Maintainer，scope `write_repository`（`glpat-…`） |
+
+> GitLab 保护分支默认禁止 force push。如果源端会重写历史且策略选「跟随源端」，需要在 GitLab 项目设置里允许该机器人账号 force push。
+
+## 策略说明
+
+| 配置项 | 取值 | 含义 |
+|---|---|---|
+| `on_conflict` | `alarm`（默认） / `overwrite` | 目标端被直接改动时：标记冲突等人工处理，或自动以源覆盖 |
+| `force_push` | `follow`（默认） / `reject` | 源端重写历史（非快进）时：跟随源端覆盖目标，或拒绝并记冲突 |
+| `rewrite_tag` | `alarm`（默认） / `overwrite` | 源端同名 tag 指向了别的 commit 时：记冲突，或自动覆盖 |
+| `propagate_delete` | `true`（默认） / `false` | 源端删除分支/标签时是否同步删除目标端（只删本工具推送过的 ref） |
+| `skip_ci` | `auto`（默认） / `on` / `off` | 推送时带 `-o ci.skip`。`auto` 表示目标地址是 GitLab 才跳过 |
+
+单条 ref 的判定规则：
+
+- 源端 SHA == 基线 且 目标端 SHA == 基线 → 跳过
+- 目标端 == 基线，源端变了 → 安全更新（`git push --atomic --force-with-lease=ref:旧值`）
+- 目标端 ≠ 基线 → 冲突（或按 `on_conflict` 处理）
+- 源端已删除，目标端 == 基线 → 删除；目标端被改过 → 冲突
+- 首次同步（没有基线）且目标已有不同内容 → 冲突，可在界面上选「以源覆盖」
+
+同一仓库永远串行同步；整批变更一次 `--atomic` 推送，要么全成功要么全不动，下一轮自动重试。
+
+## 命令行
+
+```
+gitsync.exe                    启动服务并打开管理界面
+gitsync.exe --no-open          启动但不自动开浏览器
+gitsync.exe sync               立即同步所有已启用的仓库（同步完退出）
+gitsync.exe sync --repo ID     只同步一个仓库
+gitsync.exe version
+
+--data DIR     数据目录（默认 %LOCALAPPDATA%\git-sync）
+--addr ADDR    监听地址（默认 127.0.0.1:8899；端口被占用时换一个）
+```
+
+## 数据位置
+
+```
+%LOCALAPPDATA%\git-sync\
+  config.yaml          仓库与策略（界面会改写它，手工编辑前先停程序）
+  state.db             bbolt：每条 ref 的基线 + 冲突 + 运行历史
+  mirrors\<id>.git     本地裸镜像（增量 fetch 用）
+```
+
+令牌在 `config.yaml` 里以 `dpapi:` 开头保存，只有当前 Windows 用户能解开；换用户运行需要重新填写。
+
+## 从源码构建
+
+需要 Go 1.23+：
+
+```powershell
+# 先准备好 MinGit（脚本会在缺失时自动下载）
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+```
+
+脚本会生成 `dist\gitsync.exe`，并把 MinGit 放到 `dist\git`。也可以手工构建：
+
+```
+go mod tidy
+go build -trimpath -ldflags "-s -w -X main.version=0.1.0" -o dist/gitsync.exe .
+```
+
+代码结构：
+
+| 文件 | 职责 |
+|---|---|
+| `main.go` | 入口、命令行、启动 banner、单实例提示 |
+| `config.go` | 配置结构、默认值、ref 通配符匹配、地址解析 |
+| `state.go` | bbolt 存储：基线、冲突、运行记录 |
+| `git.go` | git 定位、带令牌 URL 构造、错误脱敏 |
+| `sync.go` | 同步引擎：镜像、三方比对、原子推送、调度、重试、事件中心 |
+| `server.go` | HTTP API、SSE、内嵌静态页 |
+| `dpapi.go` | 令牌加密解密 |
+| `web\` | 管理界面（原生 HTML/CSS/JS，编进 exe） |
+
+## 已知边界
+
+- 不搬运 Git LFS 对象；子模块只同步 gitlink 指针，`.gitmodules` 里的地址不会改写
+- 只做 GitHub → GitLab 单向同步；不做双向
+- 令牌通过命令行参数传给 git.exe（只存在于本机进程参数里），镜像仓库配置里不会留下令牌
+- 同步日志保留在内存（每个仓库最近 400 行）和 `state.db` 的运行历史（最近 30 次）

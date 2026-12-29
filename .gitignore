@@ -1,0 +1,13 @@
+# 构建产物（dist/gitsync.exe 与随包 MinGit 由 scripts/build.ps1 生成，不入库）
+dist/
+*.exe
+
+# 运行与测试临时目录
+.tmp/
+.tools/
+
+# 本地数据（默认在 %LOCALAPPDATA%\git-sync，这里防手滑）
+data/
+
+# 工作区内的小助手数据
+.workbuddy/
