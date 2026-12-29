@@ -82,7 +82,7 @@ const POLICY_TEXT = {
   on_conflict: { alarm: '标记冲突，等待人工处理', overwrite: '自动以源覆盖' },
   rewrite_tag: { alarm: '标记冲突，等待人工处理', overwrite: '自动覆盖' },
   force_push: { follow: '跟随源端，允许重写目标', reject: '拒绝并标记冲突' },
-  skip_ci: { auto: '自动（目标是 GitLab 时跳过）', on: '总是跳过', off: '不跳过' },
+  skip_ci: { auto: '自动（目标识别为 GitLab 时跳过）', on: '总是跳过', off: '不跳过' },
 };
 
 /* ------------------------------------------------------------------ */
@@ -195,7 +195,7 @@ function renderList() {
     + '</div>';
 
   if (!repos.length) {
-    html += '<div class="card empty"><p>还没有仓库。添加第一个仓库，填上 GitHub 与 GitLab 的地址和令牌，就能开始同步。</p><a class="btn btn-primary" href="#/new">添加仓库</a></div>';
+    html += '<div class="card empty"><p>还没有仓库。添加第一个仓库，填上源仓库与目标仓库的地址（不限于 GitHub / GitLab，Gitee、Gitea、Bitbucket、自建服务或本地路径都行），就能开始同步。</p><a class="btn btn-primary" href="#/new">添加仓库</a></div>';
     mainEl.innerHTML = html;
     return;
   }
@@ -392,8 +392,8 @@ async function loadForm(id) {
     const p = Object.assign({ on_conflict: 'alarm', propagate_delete: true, rewrite_tag: 'alarm', force_push: 'follow', skip_ci: 'auto' }, d.policy || {});
     state.form = {
       id: d.id, name: d.name, enabled: d.enabled,
-      source: { url: d.source_url },
-      target: { url: d.target_url },
+      source: { url: d.source_url, username: d.source_username || '' },
+      target: { url: d.target_url, username: d.target_username || '' },
       include: (d.include || []).join('\n'),
       exclude: (d.exclude || []).join('\n'),
       policy: p,
@@ -402,8 +402,8 @@ async function loadForm(id) {
   } else {
     state.form = {
       id: null, name: '', enabled: true,
-      source: { url: '' },
-      target: { url: '' },
+      source: { url: '', username: '' },
+      target: { url: '', username: '' },
       include: 'refs/heads/*\nrefs/tags/*',
       exclude: '',
       policy: { on_conflict: 'alarm', propagate_delete: true, rewrite_tag: 'alarm', force_push: 'follow', skip_ci: 'auto' },
@@ -430,6 +430,8 @@ function endpointCard(prefix, title, sub, urlPh, tokenPh, hasToken, hasDefault, 
   return '<div class="card"><div class="card-title">' + title + '<span class="sub">' + sub + '</span></div><div class="card-body">'
     + '<div class="field"><label>仓库地址</label><input type="text" name="' + prefix + '_url" value="' + esc(ep.url || '') + '" placeholder="' + esc(urlPh) + '" spellcheck="false"></div>'
     + '<div class="field"><label>访问令牌（Token）</label><input type="password" name="' + prefix + '_token" value="" autocomplete="new-password" placeholder="' + esc(ph) + '">' + hint + '</div>'
+    + '<div class="field"><label>认证用户名（可选）</label><input type="text" name="' + prefix + '_username" value="' + esc(ep.username || '') + '" placeholder="留空自动识别：GitHub 用 x-access-token，Bitbucket 用 x-token-auth，其余用 oauth2" spellcheck="false">'
+    + '<div class="hint">只有自建服务要求固定用户名时才需要填；填了会替换自动识别的用户名，密码仍然是上面的令牌。使用 ssh:// 或本地路径时此项无效</div></div>'
     + (hasToken ? '<label class="check"><input type="checkbox" name="' + prefix + '_clear"> 清除本仓库已保存的令牌' + (hasDefault ? '（清除后改用默认令牌）' : '') + '</label>' : '')
     + '<div class="test-row"><button class="btn btn-sm" type="button" data-test="' + prefix + '">测试连接</button><span class="test-result" id="test-' + prefix + '"></span></div>'
     + '</div></div>';
@@ -441,15 +443,15 @@ function renderForm() {
   const backHref = isEdit ? '#/repo/' + encodeURIComponent(f.id) : '#/';
   let html = '<a class="back" href="' + backHref + '">← ' + (isEdit ? '返回仓库详情' : '返回仓库列表') + '</a>';
   html += '<div class="detail-head"><div><h1>' + (isEdit ? '编辑仓库' : '添加仓库') + '</h1>'
-    + '<div class="sub">' + (isEdit ? esc(f.id) : '源仓库只读拉取，目标仓库需要有 write_repository 写权限') + '</div></div></div>';
+    + '<div class="sub">' + (isEdit ? esc(f.id) : '源仓库只读拉取，目标仓库需要有写权限；两端都不限于 GitHub / GitLab') + '</div></div></div>';
   html += '<form id="repo-form" autocomplete="off">';
   html += '<div class="card"><div class="card-title">基本信息</div><div class="card-body">'
     + '<div class="field"><label>仓库名称</label><input type="text" name="name" value="' + esc(f.name) + '" placeholder="例如 acme/web-portal（留空则从地址自动推断）"></div>'
     + '<label class="check"><input type="checkbox" name="enabled"' + (f.enabled ? ' checked' : '') + '> 启用定时对账</label>'
     + '</div></div>';
   const fd = state.formDefaults || { src: false, tgt: false };
-  html += endpointCard('src', '源仓库（GitHub）', '只读拉取', 'https://github.com/owner/repo.git', '公开仓库可留空；私有仓库填 ghp_… 或 github_pat_…', f.has_src, fd.src, '源仓库令牌');
-  html += endpointCard('tgt', '目标仓库（GitLab）', '写入推送', 'https://gitlab.example.com/group/repo.git', '需 write_repository 权限（glpat-… 或项目访问令牌）；自建/私有 GitLab 必填', f.has_tgt, fd.tgt, '目标仓库令牌');
+  html += endpointCard('src', '源仓库（只读拉取）', 'GitHub / GitLab / Gitee / Gitea / Bitbucket / 自建', 'https://github.com/owner/repo.git', '私有仓库必填：GitHub 填 ghp_… / github_pat_…，GitLab 填 glpat_…，Gitee/Gitea 填私人令牌；公开仓库可留空', f.has_src, fd.src, '源仓库令牌');
+  html += endpointCard('tgt', '目标仓库（写入推送）', '需有推送权限，不限于 GitLab', 'https://gitlab.example.com/group/repo.git', '推送需要写权限：GitLab 填 glpat_…（write_repository），GitHub 填 ghp_…（repo 写权限），Gitee/Gitea 填私人令牌；自建/私有仓库必填', f.has_tgt, fd.tgt, '目标仓库令牌');
   html += '<div class="card"><div class="card-title">同步范围与策略</div><div class="card-body">'
     + '<div class="form-grid">'
     + '<div class="field"><label>包含的 ref（每行一条，支持 * 通配）</label><textarea name="include" rows="4" spellcheck="false">' + esc(f.include) + '</textarea><div class="hint">* 会跨过 / 匹配，所以 refs/heads/* 也覆盖 release/1.0 这类分支</div></div>'
@@ -457,7 +459,8 @@ function renderForm() {
     + '<div class="field"><label>目标端被直接改动时</label>' + sel('on_conflict', f.policy.on_conflict, [['alarm', '标记冲突，等待人工处理'], ['overwrite', '自动以源覆盖']]) + '</div>'
     + '<div class="field"><label>源端重写历史（force push）时</label>' + sel('force_push', f.policy.force_push, [['follow', '跟随源端，允许重写目标'], ['reject', '拒绝并标记冲突']]) + '</div>'
     + '<div class="field"><label>源端同名 tag 指向变化时</label>' + sel('rewrite_tag', f.policy.rewrite_tag, [['alarm', '标记冲突，等待人工处理'], ['overwrite', '自动覆盖']]) + '</div>'
-    + '<div class="field"><label>推送时跳过 CI</label>' + sel('skip_ci', f.policy.skip_ci, [['auto', '自动（目标是 GitLab 时跳过）'], ['on', '总是跳过'], ['off', '不跳过']]) + '</div>'
+    + '<div class="field"><label>推送时跳过 CI</label>' + sel('skip_ci', f.policy.skip_ci, [['auto', '自动（仅当目标识别为 GitLab 时跳过）'], ['on', '总是跳过'], ['off', '不跳过']])
+    + '<div class="hint">GitLab 用推送选项 ci.skip 跳过流水线；GitHub / Gitee / Gitea 等没有这个选项，请选「不跳过」。自建 GitLab 域名不含 gitlab 时选「总是跳过」（非 GitLab 目标用它会推送失败）</div></div>'
     + '</div>'
     + '<label class="check"><input type="checkbox" name="propagate_delete"' + (f.policy.propagate_delete ? ' checked' : '') + '> 源端删除分支 / 标签时同步删除目标端（只删除由本工具推送过的 ref）</label>'
     + '</div></div>';
@@ -474,8 +477,8 @@ function readForm() {
   return {
     name: String(fd.get('name') || '').trim(),
     enabled: fd.get('enabled') === 'on',
-    source: { url: String(fd.get('src_url') || '').trim(), token: String(fd.get('src_token') || '').trim(), clear_token: fd.get('src_clear') === 'on' },
-    target: { url: String(fd.get('tgt_url') || '').trim(), token: String(fd.get('tgt_token') || '').trim(), clear_token: fd.get('tgt_clear') === 'on' },
+    source: { url: String(fd.get('src_url') || '').trim(), token: String(fd.get('src_token') || '').trim(), clear_token: fd.get('src_clear') === 'on', username: String(fd.get('src_username') || '').trim() },
+    target: { url: String(fd.get('tgt_url') || '').trim(), token: String(fd.get('tgt_token') || '').trim(), clear_token: fd.get('tgt_clear') === 'on', username: String(fd.get('tgt_username') || '').trim() },
     refs: { include: lines(fd.get('include')), exclude: lines(fd.get('exclude')) },
     policy: {
       on_conflict: fd.get('on_conflict'),
@@ -493,10 +496,11 @@ async function runTest(side) {
   const fd = new FormData(form);
   const url = String(fd.get(side + '_url') || '').trim();
   const token = String(fd.get(side + '_token') || '').trim();
+  const username = String(fd.get(side + '_username') || '').trim();
   const el = $('#test-' + side);
   if (el) { el.className = 'test-result'; el.textContent = '正在连接 …'; }
   try {
-    const res = await api('POST', '/api/test', { url: url, token: token, kind: side, repo_id: (state.form && state.form.id) || '' });
+    const res = await api('POST', '/api/test', { url: url, token: token, username: username, kind: side, repo_id: (state.form && state.form.id) || '' });
     if (el) {
       el.className = 'test-result ' + (res.ok ? 'ok' : 'bad');
       el.textContent = res.message || (res.ok ? '连接成功' : '连接失败');
@@ -564,20 +568,20 @@ function renderSettings() {
     + '</div></div></div>';
   html += '<div class="card mt16"><div class="card-title">默认访问令牌<span class="sub">仓库自己没填令牌时自动使用</span></div><div class="card-body">'
     + '<div class="form-grid">'
-    + '<div class="field"><label>默认源仓库令牌（GitHub）</label>'
-    + '<input type="password" name="def_src_token" value="" autocomplete="new-password" placeholder="' + esc(dt.source ? '已保存（加密），留空则不修改' : '公开仓库可留空；私有仓库填 ghp_… 或 github_pat_…') + '">'
-    + '<div class="hint">当前：' + (dt.source ? '<strong>已设置</strong>（DPAPI 加密保存）' : '未设置') + '。源仓库的「访问令牌」留空时，拉取就用这个令牌。</div>'
+    + '<div class="field"><label>默认源仓库令牌</label>'
+    + '<input type="password" name="def_src_token" value="" autocomplete="new-password" placeholder="' + esc(dt.source ? '已保存（加密），留空则不修改' : '私有仓库填令牌，如 ghp_… / glpat_… / Gitee、Gitea 的私人令牌；公开仓库可留空') + '">'
+    + '<div class="hint">当前：' + (dt.source ? '<strong>已设置</strong>（DPAPI 加密保存）' : '未设置') + '。源仓库的「访问令牌」留空时，拉取就用这个令牌（GitHub、GitLab、Gitee、Gitea、Bitbucket、自建服务通用）。</div>'
     + (dt.source ? '<label class="check mt8"><input type="checkbox" name="def_src_clear"> 清除默认源仓库令牌</label>' : '')
     + '</div>'
-    + '<div class="field"><label>默认目标仓库令牌（GitLab）</label>'
-    + '<input type="password" name="def_tgt_token" value="" autocomplete="new-password" placeholder="' + esc(dt.target ? '已保存（加密），留空则不修改' : '需 write_repository 权限，填 glpat-… 或项目访问令牌') + '">'
-    + '<div class="hint">当前：' + (dt.target ? '<strong>已设置</strong>（DPAPI 加密保存）' : '未设置') + '。目标仓库的「访问令牌」留空时，读取与推送都用这个令牌。</div>'
+    + '<div class="field"><label>默认目标仓库令牌</label>'
+    + '<input type="password" name="def_tgt_token" value="" autocomplete="new-password" placeholder="' + esc(dt.target ? '已保存（加密），留空则不修改' : '推送需要写权限：GitLab 的 glpat_… / GitHub 的 ghp_… / Gitee、Gitea 的私人令牌') + '">'
+    + '<div class="hint">当前：' + (dt.target ? '<strong>已设置</strong>（DPAPI 加密保存）' : '未设置') + '。目标仓库的「访问令牌」留空时，读取与推送都用这个令牌（GitHub、GitLab、Gitee、Gitea、Bitbucket、自建服务通用）。</div>'
     + (dt.target ? '<label class="check mt8"><input type="checkbox" name="def_tgt_clear"> 清除默认目标仓库令牌</label>' : '')
     + '</div>'
     + '</div>'
-    + '<div class="proxy-now">仓库单独填写的令牌优先于默认令牌；修改默认令牌后，对所有使用默认令牌的仓库在下一次同步立即生效，不用逐个编辑。仅对 http(s) 地址生效。</div>'
+    + '<div class="proxy-now">仓库单独填写的令牌优先于默认令牌；修改默认令牌后，对所有使用默认令牌的仓库在下一次同步立即生效，不用逐个编辑。仅对 http(s) 地址生效；认证用户名默认按平台自动识别，可在仓库编辑页单独指定。</div>'
     + '</div></div>';
-  html += '<div class="card mt16"><div class="card-title">网络代理<span class="sub">拉取 GitHub、推送 GitLab 时生效</span></div><div class="card-body">'
+  html += '<div class="card mt16"><div class="card-title">网络代理<span class="sub">拉取源仓库、推送目标仓库时生效</span></div><div class="card-body">'
     + '<div class="form-grid">'
     + '<div class="field"><label>代理模式</label>' + sel('proxy_mode', pc.mode || 'system', [['system', '跟随系统代理（推荐）'], ['none', '不使用代理（直连）'], ['manual', '手动指定']])
     + '<div class="hint">跟随系统时读取 Windows「Internet 选项」里的代理；如果环境变量设了 HTTP_PROXY / HTTPS_PROXY，优先用环境变量</div></div>'
@@ -645,7 +649,7 @@ mainEl.addEventListener('click', async (ev) => {
       setTimeout(scheduleRefresh, 300);
     } else if (t.hasAttribute('data-delete')) {
       const id = t.getAttribute('data-delete');
-      if (!confirm('删除仓库「' + id + '」？\n\n会移除它的同步配置、基线状态和本地镜像，不会动 GitHub / GitLab 上的仓库。')) return;
+      if (!confirm('删除仓库「' + id + '」？\n\n会移除它的同步配置、基线状态和本地镜像，不会动源仓库 / 目标仓库所在的 Git 服务。')) return;
       await api('DELETE', '/api/repos/' + encodeURIComponent(id));
       toast('已删除');
       location.hash = '#/';

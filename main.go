@@ -16,10 +16,10 @@ import (
 	"time"
 )
 
-var version = "0.3.0"
+var version = "0.4.0"
 
 func usage() {
-	fmt.Print(`git-sync ` + version + ` — 把 GitHub 的新 commit 同步到 GitLab
+	fmt.Print(`git-sync ` + version + ` — 把远程 Git 仓库的新 commit 同步到目标仓库
 
 用法:
   gitsync.exe                    启动本地服务并打开管理界面（双击就是它）
@@ -204,7 +204,7 @@ func printBanner(url, dataDir string, git *GitInfo) {
 		src = "环境变量指定"
 	}
 	fmt.Println()
-	fmt.Println("  git-sync " + version + "  ·  GitHub → GitLab 同步")
+	fmt.Println("  git-sync " + version + "  ·  远程 Git 仓库单向同步")
 	fmt.Println("  ----------------------------------------------------")
 	fmt.Printf("  管理界面   %s\n", url)
 	fmt.Printf("  数据目录   %s\n", dataDir)

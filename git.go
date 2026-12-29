@@ -55,7 +55,8 @@ func gitVersion(bin string) string {
 }
 
 // authURL 把 token 以 https 基本认证的形式塞进地址；只处理 http(s)，ssh / 本地路径原样返回。
-func authURL(raw, token, kind string) string {
+// kind 用于选择平台惯用的认证用户名；username 非空时优先用它（兼容要求特定用户名的自建服务）。
+func authURL(raw, token, kind, username string) string {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return raw
@@ -70,28 +71,49 @@ func authURL(raw, token, kind string) string {
 	if u.User != nil {
 		return raw
 	}
-	user := "oauth2"
-	switch kind {
-	case "github":
-		user = "x-access-token"
-	case "gitlab":
-		user = "oauth2"
-	}
-	u.User = url.UserPassword(user, token)
+	u.User = url.UserPassword(authUsername(kind, username), token)
 	return u.String()
 }
 
+// authUsername 决定 HTTPS 基本认证里的用户名：
+// 显式指定的优先；否则按平台惯例（GitHub x-access-token、Bitbucket x-token-auth），
+// 其余（GitLab / Gitee / Gitea / Forgejo / 未知自建服务）用 oauth2，令牌本身始终作为密码。
+func authUsername(kind, explicit string) string {
+	if u := strings.TrimSpace(explicit); u != "" {
+		return u
+	}
+	switch kind {
+	case "github":
+		return "x-access-token"
+	case "bitbucket":
+		return "x-token-auth"
+	default:
+		return "oauth2"
+	}
+}
+
+// providerKind 按域名猜平台，只用于选择认证用户名和判断能否使用 GitLab 的 ci.skip；
+// 认不出返回空串（按通用方式处理），不代表不支持该平台。
 func providerKind(raw string) string {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
 		return ""
 	}
 	h := strings.ToLower(u.Hostname())
+	if h == "" {
+		return ""
+	}
 	switch {
 	case strings.Contains(h, "github"):
 		return "github"
 	case strings.Contains(h, "gitlab"):
 		return "gitlab"
+	case strings.Contains(h, "gitee"):
+		return "gitee"
+	case strings.Contains(h, "bitbucket"):
+		return "bitbucket"
+	case strings.Contains(h, "gitea"), strings.Contains(h, "forgejo"), strings.Contains(h, "codeberg"):
+		return "gitea"
 	}
 	return ""
 }
@@ -128,21 +150,21 @@ func errorHint(stderr, side string) string {
 		strings.Contains(s, "could not read password") ||
 		strings.Contains(s, "terminal prompts disabled"):
 		if side == "目标仓库" {
-			return "目标仓库需要用户名密码但没填令牌：点「编辑」，在「目标仓库 → 访问令牌」填入有 write_repository 权限的令牌（GitLab 个人设置 → Access Tokens 里生成 glpat-…，或项目的 Access Token），保存后点「立即同步」"
+			return "目标仓库需要用户名密码但没填令牌：点「编辑」，在「目标仓库 → 访问令牌」填入有写权限的令牌（GitLab 的 glpat-…、GitHub 的 ghp_…、Gitee/Gitea 的私人令牌，或项目访问令牌），保存后点「立即同步」"
 		}
-		return "源仓库需要认证但没填令牌：点「编辑」，在「源仓库 → 访问令牌」填入可读该仓库的令牌（GitHub 的 ghp_… 或 fine-grained token，Contents: Read-only）"
+		return "源仓库需要认证但没填令牌：点「编辑」，在「源仓库 → 访问令牌」填入可读该仓库的令牌（GitHub 的 ghp_… / fine-grained token，GitLab 的 glpat-…，Gitee/Gitea 的私人令牌），保存后点「立即同步」"
 	case strings.Contains(s, "authentication failed") ||
 		strings.Contains(s, "access denied") ||
 		strings.Contains(s, "invalid username or password") ||
 		strings.Contains(s, "http basic:") ||
 		strings.Contains(s, "returned error: 401"):
-		return side + "认证失败：令牌无效、已过期或没有该仓库权限，请重新生成后到「编辑」里更新"
+		return side + "认证失败：令牌无效、已过期或没有该仓库权限，请重新生成后到「编辑」里更新；若令牌没问题，检查是否需要填写「认证用户名」"
 	case strings.Contains(s, "protected branch") ||
 		strings.Contains(s, "not allowed to push") ||
 		strings.Contains(s, "pre-receive hook declined"):
-		return "推送被拒绝：多见于保护分支或令牌权限不足。到 GitLab「项目 → 设置 → 仓库 → 保护分支」允许该令牌账号推送（源端重写历史时还需允许 force push）"
+		return "推送被拒绝：多见于保护分支或令牌权限不足。到目标仓库所在平台的项目设置里允许该账号推送（源端重写历史时还需允许 force push；GitLab 在「项目 → 设置 → 仓库 → 保护分支」）"
 	case strings.Contains(s, "returned error: 403") || strings.Contains(s, "forbidden") || strings.Contains(s, "insufficient_scope"):
-		return "权限不足（403）：目标令牌需要 write_repository 权限，且对应账号在项目里至少是 Maintainer"
+		return "权限不足（403）：目标令牌缺少写权限（GitLab 需 write_repository，GitHub 需 repo 写权限，Gitee/Gitea 需仓库写权限），或对应账号在该项目中权限不够"
 	case strings.Contains(s, "repository not found") || strings.Contains(s, "project not found") || strings.Contains(s, "returned error: 404"):
 		return "仓库不存在或令牌无权访问（404）：检查地址拼写，以及令牌对应账号能否访问该项目"
 	case strings.Contains(s, "could not resolve host") || strings.Contains(s, "failed to connect") ||

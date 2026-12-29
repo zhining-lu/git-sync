@@ -4,7 +4,7 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root 'dist'
-$version = '0.3.0'
+$version = '0.4.0'
 
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 

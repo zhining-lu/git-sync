@@ -1,14 +1,17 @@
 # git-sync
 
-把 GitHub 的新 commit 同步到 GitLab 的 Windows 小工具：**一个 exe、内嵌管理界面、自带 MinGit、双击即用**。
+把远程 Git 仓库的新 commit 单向同步到另一个仓库的 Windows 小工具：**一个 exe、内嵌管理界面、自带 MinGit、双击即用**。
 
-同步的本质是「带冲突检测的 ref 搬运」：只移动分支和标签，不重写 commit，所以 GitLab 上的 SHA 与 GitHub 完全一致。
+**源仓库不限于 GitHub，目标仓库也不限于 GitLab**：GitHub、GitLab（含自建）、Gitee、Gitea / Forgejo / Codeberg、Bitbucket、其他能通过 git 访问的 HTTP(S) / SSH 服务，甚至本地裸仓库路径都可以作为源或目标，两端可以自由组合。
+
+同步的本质是「带冲突检测的 ref 搬运」：只移动分支和标签，不重写 commit，所以目标仓库上的 SHA 与源仓库完全一致。
 
 ## 特性
 
+- 源 / 目标不限平台（GitHub、GitLab、Gitee、Gitea、Bitbucket、自建服务、本地路径），认证用户名按平台自动识别，也可按仓库手动指定
 - 三方基线比对（源端 / 目标端 / 上次同步值），目标被本地改动时标记冲突，不盲目覆盖
 - 冲突在界面上就地处理：跳过 / 以源覆盖 / 重新检测
-- 源端 force push（重写历史）可跟随或拒绝；同名 tag 变更保护；删除传播；GitLab 自动跳过 CI
+- 源端 force push（重写历史）可跟随或拒绝；同名 tag 变更保护；删除传播；目标为 GitLab 时自动跳过 CI（可选）
 - 定时对账（默认 60 秒）+ 失败退避重试；界面实时日志（SSE）
 - 网络代理：默认跟随 Windows 系统代理，也可手动指定或直连；环境变量里的代理优先
 - 默认访问令牌：默认源令牌和默认目标令牌在设置页各填一次，仓库里没填令牌时自动沿用，不用每个仓库重复填
@@ -25,21 +28,28 @@ dist\
 
 1. 双击 `dist\gitsync.exe`，浏览器自动打开管理界面。
 2. 点「添加仓库」，填：
-   - 源仓库：`https://github.com/<owner>/<repo>.git`
-   - 目标仓库：`https://gitlab.example.com/<group>/<repo>.git`（目标项目需先建好空仓库）
+   - 源仓库：任意 git 地址，如 `https://github.com/<owner>/<repo>.git`、`https://gitlab.com/<group>/<repo>.git`、`https://gitee.com/<owner>/<repo>.git`、`https://codeberg.org/<owner>/<repo>.git`，也支持 `ssh://git@host/...`、`git@host:path` 和本机路径 `D:/repos/foo.git`
+   - 目标仓库：任意可写的 git 地址，如 `https://gitlab.example.com/<group>/<repo>.git`、`https://github.com/<owner>/<repo>.git`、`https://gitea.example.com/<owner>/<repo>.git`（目标项目需先建好空仓库）
 3. 两边都可以点「测试连接」确认地址和令牌没问题（执行一次 `git ls-remote`）。
 4. 保存后立刻开始首次同步，之后按设置的间隔定时对账。
 
-令牌怎么填：
+常见平台的令牌怎么填：
 
-| 位置 | 需要什么 |
-|---|---|
-| GitHub 源 | 公开仓库可不填；私有仓库用 PAT（`repo` 只读）或 fine-grained token（Contents: Read-only） |
-| GitLab 目标 | Project Access Token 或 PAT，角色 Maintainer，scope `write_repository`（`glpat-…`） |
+| 平台 | 令牌怎么来 | 需要的权限 |
+|---|---|---|
+| GitHub | PAT（`ghp_…`）或 fine-grained token（`github_pat_…`） | 源只读：Contents 读；目标推送：Contents 读写（经典 PAT 勾 `repo`） |
+| GitLab（含自建） | 个人 Access Token 或 Project/Group Access Token（`glpat-…`） | 源只读：`read_repository`；目标推送：`write_repository`，账号角色 Maintainer；自建 GitLab 走 `http://` 时令牌明文传输，内网可接受 |
+| Gitee | 私人令牌（设置 → 安全设置 → 私人令牌） | 源只读：`projects` 读；目标推送：`projects` 写 |
+| Gitea / Forgejo / Codeberg | 个人访问令牌（设置 → 应用 → 生成令牌） | 源只读：`read:repository`；目标推送：`write:repository` |
+| Bitbucket Cloud | App password 或 Repository/Workspace access token | 源只读：Repositories Read；目标推送：Repositories Write |
+| 其他自建 Git 服务 | 支持 HTTPS Basic 认证的令牌（通常用户名固定、令牌当密码） | 按平台要求 |
+| 公开仓库 / 免密服务 | 不填令牌 | — |
 
-如果多个仓库共用同一个令牌，到「设置 → 默认访问令牌」里填一次即可：仓库的「访问令牌」留空时会自动用默认令牌；仓库单独填了令牌的，用自己的（覆盖默认）。之后修改默认令牌，所有使用默认令牌的仓库在下一次同步立即生效，不用逐个编辑。详见下面「默认访问令牌」。
-
-> GitLab 保护分支默认禁止 force push。如果源端会重写历史且策略选「跟随源端」，需要在 GitLab 项目设置里允许该机器人账号 force push。
+- **认证用户名**默认按地址自动识别：GitHub 用 `x-access-token`，Bitbucket 用 `x-token-auth`，其余（GitLab、Gitee、Gitea、自建服务）用 `oauth2`，令牌作为密码。如果某个自建服务要求固定用户名（如 `git`、邮箱、真实账号名），在添加/编辑仓库的「认证用户名（可选）」里填上即可，它会覆盖自动识别的用户名；`ssh://` 和本地路径不使用该项。
+- 源 / 目标可以是同一个平台，也可以跨平台任意组合；只要求两端都能用 git 访问。
+- 连接方式：`http(s)://` 支持令牌与代理；`ssh://`、`git@host:path` 走 SSH 密钥（不使用令牌、不走 HTTP 代理）；本地路径免认证。
+- 多个仓库共用同一个令牌时，到「设置 → 默认访问令牌」填一次即可：仓库的「访问令牌」留空会自动用默认令牌，仓库单独填了的用自己的。详见下面「默认访问令牌」。
+- 目标平台若为 GitLab：保护分支默认禁止 force push。如果源端会重写历史且策略选「跟随源端」，需要在 GitLab 项目设置里允许该账号 force push；其他平台按各自的分支保护规则放行。
 
 ## 策略说明
 
@@ -49,7 +59,7 @@ dist\
 | `force_push` | `follow`（默认） / `reject` | 源端重写历史（非快进）时：跟随源端覆盖目标，或拒绝并记冲突 |
 | `rewrite_tag` | `alarm`（默认） / `overwrite` | 源端同名 tag 指向了别的 commit 时：记冲突，或自动覆盖 |
 | `propagate_delete` | `true`（默认） / `false` | 源端删除分支/标签时是否同步删除目标端（只删本工具推送过的 ref） |
-| `skip_ci` | `auto`（默认） / `on` / `off` | 推送时带 `-o ci.skip`。`auto` 表示目标地址是 GitLab 才跳过 |
+| `skip_ci` | `auto`（默认） / `on` / `off` | 推送时带 `-o ci.skip`（GitLab 专有）。`auto` 表示目标地址识别为 GitLab（域名含 `gitlab`）时才跳过；GitHub / Gitee / Gitea 等没有该选项，选 `off`。自建 GitLab 域名不含 `gitlab` 时选 `on`（对非 GitLab 目标用 `on` 会被服务器拒绝） |
 
 单条 ref 的判定规则：
 
@@ -63,7 +73,7 @@ dist\
 
 ## 默认访问令牌
 
-在「设置 → 默认访问令牌」里可以保存**默认源仓库令牌（GitHub）**和**默认目标仓库令牌（GitLab）**，两者互相独立。
+在「设置 → 默认访问令牌」里可以保存**默认源仓库令牌**和**默认目标仓库令牌**，两者互相独立，不绑定平台（GitHub、GitLab、Gitee、Gitea、Bitbucket、自建服务都通用）。
 
 | 场景 | 实际使用的令牌 |
 |---|---|
@@ -80,8 +90,8 @@ dist\
 
 ```yaml
 default_tokens:
-  source: dpapi:...   # 默认 GitHub 源令牌
-  target: dpapi:...   # 默认 GitLab 目标令牌
+  source: dpapi:...   # 默认源仓库令牌（任意平台）
+  target: dpapi:...   # 默认目标仓库令牌（任意平台）
 ```
 
 ## 网络代理
@@ -147,7 +157,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 
 ```
 go mod tidy
-go build -trimpath -ldflags "-s -w -X main.version=0.3.0" -o dist/gitsync.exe .
+go build -trimpath -ldflags "-s -w -X main.version=0.4.0" -o dist/gitsync.exe .
 ```
 
 代码结构：
@@ -170,7 +180,7 @@ go build -trimpath -ldflags "-s -w -X main.version=0.3.0" -o dist/gitsync.exe .
 |---|---|---|
 | `could not read Username for ... terminal prompts disabled` | 仓库需要认证但没填令牌（读取是公开的、只有推送要登录时也长这样） | 点「编辑」，在「目标仓库 → 访问令牌」填 `glpat-…`（scope 含 `write_repository`）；私有 GitHub 源则填源令牌。多个仓库共用令牌时到「设置 → 默认访问令牌」填一次，仓库里留空即可 |
 | `HTTP Basic: Access denied` / `Authentication failed` | 令牌错、已过期或无权访问该仓库 | 重新生成令牌，在「编辑」里更新后点「立即同步」 |
-| `not allowed to push ... protected branches` / `pre-receive hook declined` | 保护分支不允许该账号推送或 force push | GitLab「项目 → 设置 → 仓库 → 保护分支」 |
+| `not allowed to push ... protected branches` / `pre-receive hook declined` | 保护分支不允许该账号推送或 force push | 到目标平台的项目设置里放行（GitLab 在「项目 → 设置 → 仓库 → 保护分支」） |
 | `returned error: 403` | 令牌缺 `write_repository`，或账号角色不够 | 用 Maintainer 角色的 Project Access Token，或 PAT 勾选 `write_repository` |
 | `returned error: 404` / `Repository not found` | 地址不对，或令牌账号看不到该项目 | 检查地址与账号权限 |
 | `Failed to connect` / `Could not resolve host` | 网络或代理不通 | 检查网络，或到「设置 → 网络代理」切换模式，再点「测试连接」 |
@@ -178,6 +188,8 @@ go build -trimpath -ldflags "-s -w -X main.version=0.3.0" -o dist/gitsync.exe .
 ## 已知边界
 
 - 不搬运 Git LFS 对象；子模块只同步 gitlink 指针，`.gitmodules` 里的地址不会改写
-- 只做 GitHub → GitLab 单向同步；不做双向
+- 只做单向同步（源仓库 → 目标仓库）；不做双向
+- 两端都可以是任意 Git 平台（GitHub、GitLab、Gitee、Gitea/Forgejo/Codeberg、Bitbucket、自建服务、本地路径）；不搬运各平台的 PR / Issue / Wiki / Release 等非 Git 数据
+- 本地路径作为目标时，建议用裸仓库（`git init --bare`）；推到带工作区的普通仓库时，Git 会拒绝更新当前检出分支（`receive.denyCurrentBranch`）
 - 令牌通过命令行参数传给 git.exe（只存在于本机进程参数里），镜像仓库配置里不会留下令牌
 - 同步日志保留在内存（每个仓库最近 400 行）和 `state.db` 的运行历史（最近 30 次）

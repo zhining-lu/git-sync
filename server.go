@@ -91,6 +91,8 @@ type repoView struct {
 	HasTargetToken  bool       `json:"has_target_token"`
 	SourceTokenFrom string     `json:"source_token_source"` // repo | default | ""
 	TargetTokenFrom string     `json:"target_token_source"` // repo | default | ""
+	SourceUsername  string     `json:"source_username"`
+	TargetUsername  string     `json:"target_username"`
 	Include         []string   `json:"include"`
 	Exclude         []string   `json:"exclude"`
 	Policy          Policy     `json:"policy"`
@@ -164,6 +166,8 @@ func (s *Server) buildView(repo *RepoConfig) repoView {
 		HasTargetToken:  repo.Target.Token != "",
 		SourceTokenFrom: srcFrom,
 		TargetTokenFrom: tgtFrom,
+		SourceUsername:  repo.Source.Username,
+		TargetUsername:  repo.Target.Username,
 		Include:         repo.Refs.Include,
 		Exclude:         repo.Refs.Exclude,
 		Policy:          repo.Policy,
@@ -306,6 +310,7 @@ type endpointInput struct {
 	URL        string `json:"url"`
 	Token      string `json:"token"`
 	ClearToken bool   `json:"clear_token"`
+	Username   string `json:"username"`
 }
 
 type repoInput struct {
@@ -326,6 +331,19 @@ func cleanPatterns(in []string) []string {
 		}
 	}
 	return out
+}
+
+func validateUsername(u, label string) error {
+	if u == "" {
+		return nil
+	}
+	if len(u) > 256 {
+		return fmt.Errorf("%s过长", label)
+	}
+	if strings.ContainsAny(u, " \t\r\n") || strings.ContainsRune(u, 0) {
+		return fmt.Errorf("%s里不能包含空格或换行", label)
+	}
+	return nil
 }
 
 func validateRepoURL(raw string) error {
@@ -361,6 +379,14 @@ func buildRepoFromInput(in repoInput, existing *RepoConfig) (*RepoConfig, error)
 	}
 	rc.Source.URL = strings.TrimSpace(in.Source.URL)
 	rc.Target.URL = strings.TrimSpace(in.Target.URL)
+	rc.Source.Username = strings.TrimSpace(in.Source.Username)
+	rc.Target.Username = strings.TrimSpace(in.Target.Username)
+	if err := validateUsername(rc.Source.Username, "源仓库认证用户名"); err != nil {
+		return nil, err
+	}
+	if err := validateUsername(rc.Target.Username, "目标仓库认证用户名"); err != nil {
+		return nil, err
+	}
 	rc.Refs = RefsConfig{Include: cleanPatterns(in.Refs.Include), Exclude: cleanPatterns(in.Refs.Exclude)}
 	rc.Policy = in.Policy
 
@@ -515,10 +541,11 @@ func (s *Server) handleLog(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTest(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		URL    string `json:"url"`
-		Token  string `json:"token"`
-		Kind   string `json:"kind"`
-		RepoID string `json:"repo_id"`
+		URL      string `json:"url"`
+		Token    string `json:"token"`
+		Username string `json:"username"`
+		Kind     string `json:"kind"`
+		RepoID   string `json:"repo_id"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		writeErr(w, 400, err.Error())
@@ -528,24 +555,24 @@ func (s *Server) handleTest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": false, "message": err.Error()})
 		return
 	}
+	raw := strings.TrimSpace(in.URL)
+	side := "目标仓库"
+	if in.Kind == "source" || in.Kind == "src" {
+		side = "源仓库"
+	}
 	token := strings.TrimSpace(in.Token)
 	if strings.HasPrefix(token, "dpapi:") || token == "********" {
 		token = ""
 	}
-	// 编辑仓库时令牌框留空：沿用已保存的令牌去测试
+	// 编辑仓库时令牌框留空：沿用已保存的令牌去测试（注意前端 kind 传的是 src / tgt）
 	if token == "" && in.RepoID != "" {
 		if existing := s.e.Repo(in.RepoID); existing != nil {
-			if in.Kind == "source" {
+			if side == "源仓库" {
 				token = DecryptToken(existing.Source.Token)
 			} else {
 				token = DecryptToken(existing.Target.Token)
 			}
 		}
-	}
-	raw := strings.TrimSpace(in.URL)
-	side := "目标仓库"
-	if in.Kind == "source" || in.Kind == "src" {
-		side = "源仓库"
 	}
 	// 令牌优先级：本次填写的 > 该仓库已保存的 > 设置页里的默认令牌
 	usedDefault := false
@@ -559,10 +586,25 @@ func (s *Server) handleTest(w http.ResponseWriter, r *http.Request) {
 			usedDefault = true
 		}
 	}
-	// 与同步走同一套规则：按地址识别 github / gitlab，认不出就按 oauth2 认证，
-	// 这样「测试连接」通过不代表真实推送时换了认证用户。
+	// 认证用户名：输入框填了用它；编辑仓库时留空则沿用仓库已保存的
+	username := strings.TrimSpace(in.Username)
+	if username == "" && in.RepoID != "" {
+		if existing := s.e.Repo(in.RepoID); existing != nil {
+			if side == "源仓库" {
+				username = existing.Source.Username
+			} else {
+				username = existing.Target.Username
+			}
+		}
+	}
+	if err := validateUsername(username, "认证用户名"); err != nil {
+		writeJSON(w, 200, map[string]any{"ok": false, "message": err.Error()})
+		return
+	}
+	// 与同步走同一套规则：按地址识别平台选认证用户名，认不出就按 oauth2，
+	// 这样「测试连接」的结果才和真实同步一致。
 	kind := providerKind(raw)
-	u := authURL(raw, token, kind)
+	u := authURL(raw, token, kind, username)
 	rr := &runner{e: s.e, ctx: r.Context(), repoID: "test", tokens: []string{token}, logf: func(string, ...any) {}}
 	start := time.Now()
 	refs, err := rr.lsRemote(u, "", side)

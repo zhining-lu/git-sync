@@ -25,6 +25,8 @@ type SyncConfig struct {
 type Endpoint struct {
 	URL   string `yaml:"url" json:"url"`
 	Token string `yaml:"token,omitempty" json:"-"`
+	// Username 是 HTTPS 基本认证里显式指定的用户名；留空则按平台自动识别。
+	Username string `yaml:"username,omitempty" json:"username,omitempty"`
 }
 
 type RefsConfig struct {
@@ -166,6 +168,8 @@ func normalizeRepo(r *RepoConfig) {
 	r.Target.URL = strings.TrimSpace(r.Target.URL)
 	r.Source.Token = strings.TrimSpace(r.Source.Token)
 	r.Target.Token = strings.TrimSpace(r.Target.Token)
+	r.Source.Username = strings.TrimSpace(r.Source.Username)
+	r.Target.Username = strings.TrimSpace(r.Target.Username)
 	if r.Name == "" {
 		if r.Target.URL != "" {
 			r.Name = deriveName(r.Target.URL)

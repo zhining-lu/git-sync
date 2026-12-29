@@ -974,8 +974,8 @@ func (e *Engine) SyncNow(ctx context.Context, repoID, trigger string) *RunRecord
 	}
 
 	srcURL, tgtURL := strings.TrimSpace(repo.Source.URL), strings.TrimSpace(repo.Target.URL)
-	srcAuth := authURL(srcURL, sec.source, providerKind(srcURL))
-	tgtAuth := authURL(tgtURL, sec.target, providerKind(tgtURL))
+	srcAuth := authURL(srcURL, sec.source, providerKind(srcURL), repo.Source.Username)
+	tgtAuth := authURL(tgtURL, sec.target, providerKind(tgtURL), repo.Target.Username)
 	mirror := e.MirrorDir(repoID)
 
 	r := &runner{e: e, ctx: ctx, repoID: repoID, tokens: tokens, logf: func(f string, a ...any) { e.logf(repoID, f, a...) }}
