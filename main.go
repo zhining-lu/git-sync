@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 func usage() {
 	fmt.Print(`git-sync ` + version + ` — 把 GitHub 的新 commit 同步到 GitLab

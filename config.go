@@ -56,6 +56,7 @@ type RepoConfig struct {
 type Config struct {
 	Server ServerConfig  `yaml:"server" json:"server"`
 	Sync   SyncConfig    `yaml:"sync" json:"sync"`
+	Proxy  ProxyConfig   `yaml:"proxy" json:"proxy"`
 	Repos  []*RepoConfig `yaml:"repos" json:"repos"`
 }
 
@@ -63,6 +64,7 @@ func defaultConfig() *Config {
 	return &Config{
 		Server: ServerConfig{Addr: "127.0.0.1:8899"},
 		Sync:   SyncConfig{ReconcileEvery: "60s", MaxConcurrent: 2, RetryMax: 2},
+		Proxy:  ProxyConfig{Mode: "system"},
 	}
 }
 
@@ -122,6 +124,16 @@ func (c *Config) normalize() {
 	}
 	if c.Sync.RetryMax > 10 {
 		c.Sync.RetryMax = 10
+	}
+	c.Proxy.Mode = strings.ToLower(strings.TrimSpace(c.Proxy.Mode))
+	switch c.Proxy.Mode {
+	case "system", "none", "manual":
+	default:
+		c.Proxy.Mode = "system"
+	}
+	c.Proxy.URL = strings.TrimSpace(c.Proxy.URL)
+	if c.Proxy.Mode != "manual" {
+		c.Proxy.URL = ""
 	}
 	seen := map[string]bool{}
 	for i, r := range c.Repos {

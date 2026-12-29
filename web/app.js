@@ -502,18 +502,38 @@ async function loadSettings() {
   renderSettings();
 }
 
+function effectiveProxyText(px) {
+  if (!px) return '未知';
+  if (px.source === 'env') return '环境变量代理 ' + (px.url || '');
+  if (px.enabled && px.source === 'system') return '系统代理 ' + (px.url || '');
+  if (px.enabled && px.source === 'manual') return '手动代理 ' + (px.url || '');
+  if (px.mode === 'none') return '直连（已关闭代理）';
+  return '直连（未检测到可用的系统代理）';
+}
+
 function renderSettings() {
   const s = state.settings || {};
   const ov = state.overview || {};
   const git = ov.git || {};
+  const px = ov.proxy || {};
+  const pc = s.proxy || { mode: 'system', url: '' };
   const gitSrc = git.source === 'bundled' ? '（随包 MinGit）' : git.source === 'system' ? '（系统 Git）' : '';
-  let html = '<div class="detail-head"><div><h1>设置</h1><div class="sub">对账节奏与运行环境</div></div></div>';
+  let html = '<div class="detail-head"><div><h1>设置</h1><div class="sub">对账节奏、网络代理与运行环境</div></div></div>';
   html += '<form id="settings-form">';
   html += '<div class="card"><div class="card-title">同步节奏</div><div class="card-body"><div class="form-grid">'
     + '<div class="field"><label>定时对账间隔</label><input type="text" name="reconcile_every" value="' + esc(s.reconcile_every || '') + '" placeholder="60s"><div class="hint">支持 30s、5m、1h；改完下一次计时生效</div></div>'
     + '<div class="field"><label>全局最大并发同步数</label><input type="number" name="max_concurrent" min="1" max="16" value="' + esc(s.max_concurrent != null ? s.max_concurrent : 2) + '"><div class="hint">同一仓库永远串行，这里是不同仓库之间的并行度</div></div>'
     + '<div class="field"><label>失败自动重试次数</label><input type="number" name="retry_max" min="0" max="10" value="' + esc(s.retry_max != null ? s.retry_max : 2) + '"><div class="hint">按 5s、10s、20s… 退避重试，用完后等下一轮对账</div></div>'
     + '</div></div></div>';
+  html += '<div class="card mt16"><div class="card-title">网络代理<span class="sub">拉取 GitHub、推送 GitLab 时生效</span></div><div class="card-body">'
+    + '<div class="form-grid">'
+    + '<div class="field"><label>代理模式</label>' + sel('proxy_mode', pc.mode || 'system', [['system', '跟随系统代理（推荐）'], ['none', '不使用代理（直连）'], ['manual', '手动指定']])
+    + '<div class="hint">跟随系统时读取 Windows「Internet 选项」里的代理；如果环境变量设了 HTTP_PROXY / HTTPS_PROXY，优先用环境变量</div></div>'
+    + '<div class="field"><label>手动代理地址（仅「手动指定」时生效）</label><input type="text" name="proxy_url" value="' + esc(pc.url || '') + '" placeholder="http://127.0.0.1:7890" spellcheck="false">'
+    + '<div class="hint">支持 http:// 与 socks5://；localhost、127.0.0.1 和系统例外列表始终直连</div></div>'
+    + '</div>'
+    + '<div class="proxy-now">当前生效：' + esc(effectiveProxyText(px)) + (px.note ? '　' + esc(px.note) : '') + '</div>'
+    + '</div></div>';
   html += '<div class="form-actions"><button class="btn btn-primary" type="submit">保存设置</button></div></form>';
   html += '<div class="card mt16"><div class="card-title">运行环境</div><dl class="kv">'
     + kv('程序版本', esc(ov.version || ''))
@@ -533,6 +553,7 @@ async function saveSettings(form) {
       reconcile_every: String(fd.get('reconcile_every') || '').trim(),
       max_concurrent: parseInt(fd.get('max_concurrent'), 10) || 1,
       retry_max: isNaN(retry) ? 0 : retry,
+      proxy: { mode: String(fd.get('proxy_mode') || 'system'), url: String(fd.get('proxy_url') || '').trim() },
     });
     toast('设置已保存');
     await loadSettings();

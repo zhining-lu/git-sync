@@ -262,6 +262,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"reconcile_every": every,
 		"max_concurrent":  maxConc,
 		"retry_max":       retryMax,
+		"proxy":           s.e.EffectiveProxy(),
 		"git":             s.e.git,
 	})
 }
@@ -577,20 +578,17 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"reconcile_every": every,
 		"max_concurrent":  maxConc,
 		"retry_max":       retryMax,
+		"proxy":           s.e.ProxySettings(),
 	})
 }
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		ReconcileEvery string `json:"reconcile_every"`
-		MaxConcurrent  int    `json:"max_concurrent"`
-		RetryMax       int    `json:"retry_max"`
-	}
+	var in SettingsInput
 	if err := readJSON(r, &in); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if err := s.e.UpdateSettings(in.ReconcileEvery, in.MaxConcurrent, in.RetryMax); err != nil {
+	if err := s.e.UpdateSettings(in); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}

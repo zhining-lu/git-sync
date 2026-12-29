@@ -287,8 +287,16 @@ func (e *Engine) DeleteRepo(id string) error {
 	return nil
 }
 
-func (e *Engine) UpdateSettings(every string, maxConc, retryMax int) error {
-	every = strings.TrimSpace(every)
+// SettingsInput 是设置页提交的全部内容：对账节奏 + 网络代理。
+type SettingsInput struct {
+	ReconcileEvery string      `json:"reconcile_every"`
+	MaxConcurrent  int         `json:"max_concurrent"`
+	RetryMax       int         `json:"retry_max"`
+	Proxy          ProxyConfig `json:"proxy"`
+}
+
+func (e *Engine) UpdateSettings(in SettingsInput) error {
+	every := strings.TrimSpace(in.ReconcileEvery)
 	d, err := parseFlexDuration(every)
 	if err != nil {
 		return errors.New("对账间隔格式不对，示例：60s、5m、1h")
@@ -296,16 +304,32 @@ func (e *Engine) UpdateSettings(every string, maxConc, retryMax int) error {
 	if d < 5*time.Second || d > 24*time.Hour {
 		return errors.New("对账间隔需在 5 秒到 24 小时之间")
 	}
-	if maxConc < 1 || maxConc > 16 {
+	if in.MaxConcurrent < 1 || in.MaxConcurrent > 16 {
 		return errors.New("并发数需在 1 到 16 之间")
 	}
-	if retryMax < 0 || retryMax > 10 {
+	if in.RetryMax < 0 || in.RetryMax > 10 {
 		return errors.New("重试次数需在 0 到 10 之间")
+	}
+	proxy := ProxyConfig{Mode: strings.ToLower(strings.TrimSpace(in.Proxy.Mode)), URL: strings.TrimSpace(in.Proxy.URL)}
+	switch proxy.Mode {
+	case "", "system":
+		proxy = ProxyConfig{Mode: "system"}
+	case "none":
+		proxy = ProxyConfig{Mode: "none"}
+	case "manual":
+		u, perr := normalizeProxyURL(proxy.URL)
+		if perr != nil {
+			return fmt.Errorf("手动代理地址无效：%s", perr.Error())
+		}
+		proxy.URL = u
+	default:
+		return errors.New("代理模式只能是 system（跟随系统）/ none（直连）/ manual（手动指定）")
 	}
 	e.mu.Lock()
 	e.cfg.Sync.ReconcileEvery = every
-	e.cfg.Sync.MaxConcurrent = maxConc
-	e.cfg.Sync.RetryMax = retryMax
+	e.cfg.Sync.MaxConcurrent = in.MaxConcurrent
+	e.cfg.Sync.RetryMax = in.RetryMax
+	e.cfg.Proxy = proxy
 	err = saveConfig(e.cfgPath, e.cfg)
 	e.mu.Unlock()
 	if err != nil {
@@ -313,6 +337,21 @@ func (e *Engine) UpdateSettings(every string, maxConc, retryMax int) error {
 	}
 	e.hub.Broadcast(map[string]any{"type": "overview"})
 	return nil
+}
+
+// ProxySettings 返回配置里保存的代理设置（给设置页回显用）。
+func (e *Engine) ProxySettings() ProxyConfig {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.cfg.Proxy
+}
+
+// EffectiveProxy 返回当前真正生效的网络出口（按配置 + 系统代理 + 环境变量解析）。
+func (e *Engine) EffectiveProxy() EffectiveProxy {
+	e.mu.RLock()
+	cfg := e.cfg.Proxy
+	e.mu.RUnlock()
+	return resolveProxy(cfg)
 }
 
 func (e *Engine) SetPaused(paused bool) {
@@ -583,12 +622,18 @@ func (r *runner) git(dir, label string, timeout time.Duration, args ...string) (
 	}
 	cctx, cancel := context.WithTimeout(r.ctx, timeout)
 	defer cancel()
-	full := append(append([]string{}, gitBaseArgs...), args...)
+	// 代理：system / manual 模式把 http.proxy 注入到每条 git 命令，并告诉 libcurl 哪些地址直连
+	px := r.e.EffectiveProxy()
+	full := append([]string{}, gitBaseArgs...)
+	full = append(full, px.gitConfigArgs()...)
+	full = append(full, args...)
 	cmd := exec.CommandContext(cctx, r.e.git.Bin, full...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "LC_ALL=C")
+	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "LC_ALL=C")
+	env = append(env, px.env()...)
+	cmd.Env = env
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
@@ -820,6 +865,7 @@ func (e *Engine) SyncNow(ctx context.Context, repoID, trigger string) *RunRecord
 
 	r := &runner{e: e, ctx: ctx, repoID: repoID, tokens: tokens, logf: func(f string, a ...any) { e.logf(repoID, f, a...) }}
 	e.logf(repoID, "开始同步（%s）", triggerLabel(trigger))
+	e.logf(repoID, "网络：%s", e.EffectiveProxy().Desc())
 
 	// 1) 本地镜像：首次初始化，之后只做增量 fetch
 	if _, err := os.Stat(mirror); err != nil {

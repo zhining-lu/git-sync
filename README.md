@@ -10,6 +10,7 @@
 - 冲突在界面上就地处理：跳过 / 以源覆盖 / 重新检测
 - 源端 force push（重写历史）可跟随或拒绝；同名 tag 变更保护；删除传播；GitLab 自动跳过 CI
 - 定时对账（默认 60 秒）+ 失败退避重试；界面实时日志（SSE）
+- 网络代理：默认跟随 Windows 系统代理，也可手动指定或直连；环境变量里的代理优先
 - 随包 MinGit（`dist\git`），不依赖机器上装没装 Git；令牌用 Windows DPAPI 加密后写盘
 - 重复双击会唤起已有实例并打开浏览器，不会起两个进程
 
@@ -57,6 +58,32 @@ dist\
 
 同一仓库永远串行同步；整批变更一次 `--atomic` 推送，要么全成功要么全不动，下一轮自动重试。
 
+## 网络代理
+
+设置页「网络代理」有三种模式，默认**跟随系统代理**：
+
+| 模式 | 行为 |
+|---|---|
+| `system`（默认） | 读取 Windows「设置 → 网络和 Internet → 代理」里的手动代理（注册表 `HKCU\...\Internet Settings` 的 `ProxyEnable` / `ProxyServer` / `ProxyOverride`） |
+| `manual` | 用你在界面上填的地址，如 `http://127.0.0.1:7890` 或 `socks5://127.0.0.1:1080` |
+| `none` | 强制直连，并清掉环境变量可能带来的代理 |
+
+```yaml
+proxy:
+  mode: system      # system（跟随系统）| none（直连）| manual（手动指定）
+  url: ""           # 仅 manual 用
+```
+
+细节：
+
+- **优先级**：环境变量 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`（或小写）如果存在，`system` 模式会直接使用它，不再读注册表；设置页会显示「当前生效」的实际出口。
+- **支持的系统代理写法**：`127.0.0.1:7890`，以及按协议分开的 `http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:1080`。
+- **例外直连**：`localhost`、`127.0.0.1`、`::1` 始终直连，另外会把系统「请勿对以下列条目开头的地址使用代理服务器」列表合并进 `NO_PROXY`。
+- **只作用于 https:// 远程**：工具把代理以 `git -c http.proxy=...` 的形式传给每条 git 命令；`ssh://`、`git@host:path` 不走 HTTP 代理（远程地址建议统一用 https）。
+- **PAC 自动配置脚本不支持**：如果系统只配了 PAC 脚本（`AutoConfigURL`），界面会提示，请改成手动指定。
+- 每次同步的日志第一行附近会打印 `网络：使用系统代理 http://…`，方便确认到底走没走代理；「测试连接」同样走代理。
+- 改完设置立即对下一次 git 调用生效，不用重启。
+
 ## 命令行
 
 ```
@@ -94,7 +121,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 
 ```
 go mod tidy
-go build -trimpath -ldflags "-s -w -X main.version=0.1.0" -o dist/gitsync.exe .
+go build -trimpath -ldflags "-s -w -X main.version=0.2.0" -o dist/gitsync.exe .
 ```
 
 代码结构：
@@ -105,6 +132,7 @@ go build -trimpath -ldflags "-s -w -X main.version=0.1.0" -o dist/gitsync.exe .
 | `config.go` | 配置结构、默认值、ref 通配符匹配、地址解析 |
 | `state.go` | bbolt 存储：基线、冲突、运行记录 |
 | `git.go` | git 定位、带令牌 URL 构造、错误脱敏 |
+| `proxy.go` | 系统代理读取（注册表）、代理地址解析、NO_PROXY 生成 |
 | `sync.go` | 同步引擎：镜像、三方比对、原子推送、调度、重试、事件中心 |
 | `server.go` | HTTP API、SSE、内嵌静态页 |
 | `dpapi.go` | 令牌加密解密 |
