@@ -285,6 +285,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"proxy":           s.e.EffectiveProxy(),
 		"git":             s.e.git,
 		"default_tokens":  s.e.DefaultTokenFlags(),
+		"theme":           s.e.Theme(),
 	})
 }
 
@@ -656,6 +657,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"retry_max":       retryMax,
 		"proxy":           s.e.ProxySettings(),
 		"default_tokens":  s.e.DefaultTokenFlags(),
+		"theme":           s.e.Theme(),
 	})
 }
 

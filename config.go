@@ -62,10 +62,16 @@ type DefaultTokens struct {
 	Target string `yaml:"target,omitempty" json:"-"`
 }
 
+// UIConfig 是界面外观配置；theme 取值 light（默认）或 dark。
+type UIConfig struct {
+	Theme string `yaml:"theme" json:"theme"`
+}
+
 type Config struct {
 	Server        ServerConfig  `yaml:"server" json:"server"`
 	Sync          SyncConfig    `yaml:"sync" json:"sync"`
 	Proxy         ProxyConfig   `yaml:"proxy" json:"proxy"`
+	UI            UIConfig      `yaml:"ui" json:"ui"`
 	DefaultTokens DefaultTokens `yaml:"default_tokens,omitempty" json:"-"`
 	Repos         []*RepoConfig `yaml:"repos" json:"repos"`
 }
@@ -75,6 +81,7 @@ func defaultConfig() *Config {
 		Server: ServerConfig{Addr: "127.0.0.1:8899"},
 		Sync:   SyncConfig{ReconcileEvery: "60s", MaxConcurrent: 2, RetryMax: 2},
 		Proxy:  ProxyConfig{Mode: "system"},
+		UI:     UIConfig{Theme: "light"},
 	}
 }
 
@@ -144,6 +151,12 @@ func (c *Config) normalize() {
 	c.Proxy.URL = strings.TrimSpace(c.Proxy.URL)
 	if c.Proxy.Mode != "manual" {
 		c.Proxy.URL = ""
+	}
+	c.UI.Theme = strings.ToLower(strings.TrimSpace(c.UI.Theme))
+	switch c.UI.Theme {
+	case "dark":
+	default:
+		c.UI.Theme = "light"
 	}
 	c.DefaultTokens.Source = strings.TrimSpace(c.DefaultTokens.Source)
 	c.DefaultTokens.Target = strings.TrimSpace(c.DefaultTokens.Target)

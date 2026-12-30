@@ -302,6 +302,7 @@ type SettingsInput struct {
 	MaxConcurrent  int                 `json:"max_concurrent"`
 	RetryMax       int                 `json:"retry_max"`
 	Proxy          ProxyConfig         `json:"proxy"`
+	Theme          string              `json:"theme"`
 	Defaults       *DefaultTokensInput `json:"defaults"`
 }
 
@@ -334,6 +335,18 @@ func (e *Engine) UpdateSettings(in SettingsInput) error {
 		proxy.URL = u
 	default:
 		return errors.New("代理模式只能是 system（跟随系统）/ none（直连）/ manual（手动指定）")
+	}
+	theme := strings.ToLower(strings.TrimSpace(in.Theme))
+	switch theme {
+	case "":
+		// 旧版请求不带 theme：保持当前值
+		theme = e.cfg.UI.Theme
+		if theme == "" {
+			theme = "light"
+		}
+	case "light", "dark":
+	default:
+		return errors.New("主题只能是 light（浅色）/ dark（深色）")
 	}
 	e.mu.Lock()
 	newDef := e.cfg.DefaultTokens
@@ -369,6 +382,7 @@ func (e *Engine) UpdateSettings(in SettingsInput) error {
 	e.cfg.Sync.MaxConcurrent = in.MaxConcurrent
 	e.cfg.Sync.RetryMax = in.RetryMax
 	e.cfg.Proxy = proxy
+	e.cfg.UI.Theme = theme
 	e.cfg.DefaultTokens = newDef
 	err = saveConfig(e.cfgPath, e.cfg)
 	e.mu.Unlock()
@@ -378,6 +392,16 @@ func (e *Engine) UpdateSettings(in SettingsInput) error {
 	e.hub.Broadcast(map[string]any{"type": "overview"})
 	e.hub.Broadcast(map[string]any{"type": "settings"})
 	return nil
+}
+
+// Theme 返回当前界面主题（light / dark）。
+func (e *Engine) Theme() string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.cfg.UI.Theme == "dark" {
+		return "dark"
+	}
+	return "light"
 }
 
 // ProxySettings 返回配置里保存的代理设置（给设置页回显用）。
